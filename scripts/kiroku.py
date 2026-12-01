@@ -241,6 +241,11 @@ def why_hoka(raw, self_slug=""):
 #   ⛔ 鍵が全部揃った箱だけ変える（一部なら変えずに残りの鍵を出す・鍵の無い手番は「結べない」と出して変えない）。
 #   ⛔ 焼き先が 答え の行だけを答えに数える（一度きり・訂正→N・在庫は数えない＝空にし過ぎると主君の問いが黙って消える）。
 #   ⛔ 帳簿に届かない・返りが切れて鍵を確かめきれない＝測れない＝1 字も書かずに exit 2。
+#   🔑 引き方: 8 字の紙は先に紙の id で 1 回引く（ledger_search は 1 回 50 件まで・
+#     g1・s1 のような短い鍵は 100 件を超えて当たり、鍵だけで引くと毎周「確かめきれない」で止まっていた）。答えの行は 対象 に
+#     紙と鍵を両方持つ＝紙で引いた返りが切れずに全部来ていれば、それだけで全部の鍵を決められる。切れたとき・日付の紙
+#     （11/8 と 11/08 を同じに見るので字面で引けない）だけ鍵で引く。どちらかの返りが切れずに来ていれば確か・両方切れたら測れない。
+#     ⛔ ledger_query の yakisaki=答え は使わない（1000 件で黙って切れ、全数を返さない＝切れたと分からない）。
 # 🩸 帳簿の問いの口を引く版は、その口が帳簿の側で消えた後、毎周 rc=2 で 1 度も効いていなかった（CTO 箱 n=4587）。
 # 試験は KIROKU_KOTAE_STUB＝{"<鍵>": "<ledger_search の返りの本文>"} の JSON の道（"fail" で届かない回）。
 KOTAE_SHEET_RX = re.compile(r"答えの紙\s*(\d{1,2}/\d{1,2}|(?=[0-9A-Za-z]*[A-Za-z])[0-9A-Za-z]{8})(?![0-9A-Za-z/])")
@@ -291,7 +296,7 @@ def kotae_parse(text):
 
 
 def kotae_lookup(key):
-    """帳簿を鍵 1 つで引く（kiroku の ledger_search・語は OR で当たるので紙では引かない）→ (全数, 行)。届かなければ OSError。"""
+    """帳簿を語 1 つ（鍵か 8 字の紙）で引く（kiroku の ledger_search・語は OR で当たるので 1 回に 1 語）→ (全数, 行)。届かなければ OSError。"""
     stub = os.environ.get("KIROKU_KOTAE_STUB")
     try:
         if stub:
@@ -521,22 +526,35 @@ def cmd_kotae(a):
         if sheet is None:
             print(f"結べない: {name}（{keys}）", file=sys.stderr)
             continue
+        def look(term):
+            if term not in cache:
+                cache[term] = kotae_lookup(term)
+            return cache[term]
         ids, left = [], []
-        for k in keys:
-            if k not in cache:
-                try:
-                    cache[k] = kotae_lookup(k)
-                except OSError as e:
-                    print(f"🚨 測れない（exit 2・1 字も書いていない）: {e}", file=sys.stderr)
-                    return 2
-            total, rows = cache[k]
-            hit = [i for i, mark, tgt in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
-            if hit:
-                ids += hit
-            elif total > len(rows):
-                unsure.append(f"{name}（鍵 {k}・帳簿の返りが {len(rows)}/{total} 件で切れた）")
-            else:
-                left.append(k)
+        try:
+            by_sheet = look(sheet) if "/" not in sheet else None      # 日付の紙は字面で引けない（11/8 と 11/08）＝鍵だけで引く
+            for k in keys:
+                if by_sheet is not None:
+                    total, rows = by_sheet
+                    hit = [i for i, mark, tgt in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
+                    if hit:
+                        ids += hit
+                        continue
+                    if total <= len(rows):                            # 紙の返りが切れずに全部来た＝答えの行は無いと決まる
+                        left.append(k)
+                        continue
+                total, rows = look(k)
+                hit = [i for i, mark, tgt in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
+                if hit:
+                    ids += hit
+                elif total > len(rows):
+                    cut = f"紙 {sheet} の返りも {len(by_sheet[1])}/{by_sheet[0]} 件で切れた・" if by_sheet else ""
+                    unsure.append(f"{name}（鍵 {k}・{cut}帳簿の返りが {len(rows)}/{total} 件で切れた）")
+                else:
+                    left.append(k)
+        except OSError as e:
+            print(f"🚨 測れない（exit 2・1 字も書いていない）: {e}", file=sys.stderr)
+            return 2
         if left:
             print(f"揃わない: {name}（答えの紙 {sheet}・答えが帳簿に無い鍵: {'・'.join(left)}）", file=sys.stderr)
         elif not any(u.startswith(name + "（") for u in unsure):
