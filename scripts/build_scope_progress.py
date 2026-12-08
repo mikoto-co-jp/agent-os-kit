@@ -23,7 +23,7 @@
                       （done_self）は落ちではない。
                       実行未記録＝scheduler の止めていない便で、席が 1 回でも起きたのに窓に 1 行も無い物（routine と 1 度も起きていない便は数えない）。
                       席が立たない便は別の欄: check だけ＝起こしたが check が毎回「用無し」で席が 1 度も立っていない／
-                      未発火＝時計がまだ 1 度も起こしていない。実行の列は窓の便名を label の括弧の頭の英語名と routine の name でも引く。
+                      未発火＝時計がまだ 1 度も起こしていない。実行の列は窓の便名を label の括弧の頭と括弧の外の英語名・routine の name でも引く（大文字小文字を揃え、窓の便名は - _ . で切った語でも）。
                       時計 列＝その便をどちらの時計が起こすか。agent 列＝その便を走らせる席（routine には agent が無いので「—」）。
                       「手順書」列＝その便を回す席の本文（06エージェント資産/_便/ のエイリアス。畳む途中の棚は docs/定期便-手順/ も見る）。
                       「実行」列＝その便が帳簿（記録 MCP kiroku の run_start／run_end）に走った記録を残したか。
@@ -403,7 +403,10 @@ def short_ts(ts):
     ⛔ 読めない文字列をそのまま返さない（"2026-…" は "11-…" より大きいと並び、古い行が最新に見える）"""
     ts = (ts or "").strip()
     try:
-        return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%m-%d %H:%M")
+        # 時差は Z も +0900（コロン無し）も +09:00 に揃えてから読む＝Python 3.9 の fromisoformat は +0900 を読めず、
+        # 下の「頭の時刻だけ拾う」に落ちて Z の行と時差が揃わなかった（会員の報告・箱 n=6349）
+        iso = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", ts.replace("Z", "+00:00"))
+        return dt.datetime.fromisoformat(iso).astimezone().strftime("%m-%d %H:%M")
     except ValueError:
         m = re.match(r"\d{4}-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})", ts)
         if m:
@@ -498,20 +501,31 @@ def read_runs(runs_path):
 # 便の別名に使う英語の語（小文字で始まる 4 字以上・sweep-watch・site-seo-daily など）
 ALIAS_RE = re.compile(r"(?<![A-Za-z0-9_.-])[a-z][A-Za-z0-9_.-]{3,}")
 PAREN_RE = re.compile(r"[（(]([^）)]*)[）)]")
+# 括弧の外の英語の語と窓の便名の語（大文字で始まってよい・YouTube・context-bank-youtube）。比べるときは小文字に揃える
+WORD_RE = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z][A-Za-z0-9_.-]{3,}")
+
+
+def name_words(k):
+    """窓の便名 → 比べる語（小文字）。語そのものと、- _ . で切った 4 字以上の部分（context-bank-youtube → youtube）"""
+    ws = {w.lower().strip(".-_") for w in WORD_RE.findall(k)}
+    return ws | {p for w in ws for p in re.split(r"[-_.]", w) if len(p) >= 4}
 
 
 def bin_aliases(schedules):
-    """→ {便の id: (別名, …)}。別名＝label の括弧の中の英語の語と routine の name（会員の窓はこちらで書くことがある）。
+    """→ {便の id: (別名, …)}。別名（小文字）＝label の括弧の頭の英語の語・括弧の外の英語の語・routine の name（会員の窓はこちらで書くことがある）。
     2 本以上の便に出る語（機体の名前 mac-studio など）は便を見分けられないので落とす"""
     raw = {}
     for s in schedules:
         # 括弧の頭に置いた英語の名前だけ（「（sweep-watch→候補置き場へ…）」「（bluelamp-chrome）」）。
         # 括弧の途中の英語（「合図 support で起きる」「Playwright 読み」）は便の名前ではないので拾わない
-        words = {m.group(0).strip(".-_") for part in PAREN_RE.findall(str(s.get("label") or ""))
+        label = str(s.get("label") or "")
+        words = {m.group(0).strip(".-_") for part in PAREN_RE.findall(label)
                  for m in [ALIAS_RE.match(part.strip())] if m}
+        # 括弧の外の英語の語（「YouTube の取り込み（…）」の YouTube）。窓は面の英語名（context-bank-youtube）で書くことがある（箱 n=6349）
+        words |= {w.strip(".-_") for w in WORD_RE.findall(PAREN_RE.sub(" ", label))}
         if s.get("name"):
             words.add(str(s["name"]).strip())
-        raw[s.get("id")] = {w for w in words if len(w) >= 4}
+        raw[s.get("id")] = {w.lower() for w in words if len(w) >= 4}
     seen = {}
     for ws in raw.values():
         for w in ws:
@@ -538,14 +552,14 @@ def read_routine(sched_path, runs_path=None):
     def run_of(name, label, agent, sid, aliases=()):
         """窓の便名で引く。席は手順書の名前・予約の名前・予約 id 入りの名前（「経理の日次の便（予約 f5741ddd）」）など
         まちまちに書くので、①手順書の名前か予約の名前と同じ ②便名に予約 id が入っている ③便名（4 字以上）が予約の名前に
-        入っている ④便名の英語の語が便の別名（label の括弧の中の英語名・routine の name）と同じ、の順に引き、
+        入っている ④便名の英語の語（- _ . で切った部分も）が便の別名（label の括弧の頭と括弧の外の英語名・routine の name）と同じ、の順に引き、
         当たった中で一番新しい行を返す。agent（席の名前）では引かない＝同じ席が複数の便を持つため"""
         if not runs_found:
             return "取得不能（tsv なし）"
         al = set(aliases)
         hits = [v for k, v in runs.items()
                 if (k and k in (name, label)) or (sid and len(sid) >= 8 and sid in k)
-                or (len(k) >= 4 and k in label) or (al and (k in al or al & set(ALIAS_RE.findall(k))))]
+                or (len(k) >= 4 and k in label) or (al and (k.lower() in al or al & name_words(k)))]
         return max(hits) if hits else "なし"
 
     schedules, src = load_schedules(sched_path)
@@ -1014,7 +1028,7 @@ def build(args):
           "帳簿（記録 MCP `kiroku` の `run_start`／`run_end`）に残したか。**起こした ≠ 走り切った**ので 2 列ある",
           "- 実行の出所は `11一時ファイル/便の実行-YYYY-MM.tsv`（便が `run_end` と同時に置く窓・中の OS と本陣の 2 か所を読む）。"
           "**正本は帳簿**＝手が要った率は `stocktake` で数える。書き方は `.claude/rules/メモリシステム.md`「記録は、どこに書くか」",
-          "- 実行の列は窓の便名を、手順書の名前・予約の名前・予約 id・label の括弧の中の英語名・routine の name で引く。"
+          "- 実行の列は窓の便名を、手順書の名前・予約の名前・予約 id・label の括弧の頭と括弧の外の英語名・routine の name で引く（窓の便名は - _ . で切った語でも）。"
           "**なし（check だけ）**＝check が毎回「用無し」で席が 1 度も立っていない便、**なし（未発火）**＝時計がまだ 1 度も起こしていない便"
           "＝どちらも窓に書く物が無いのが正常なので、実行未記録には数えない"]
     if not runs_found:
