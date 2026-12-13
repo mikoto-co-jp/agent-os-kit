@@ -19,6 +19,18 @@ usage:
                                                      門（hook）が commit を止めたら、<path> の下で index に積んだ物を戻してから止まる
                                                      `<中の OS>/` で始まる道は中の OS の作業木で、それ以外は本陣の作業木で commit する
   python3 honjin_wt.py close                         自席の作業木 2 本を畳む。未 commit か未 push が在れば何も消さず rc=1
+  python3 honjin_wt.py close --only-missing          『消えた見えだけ』の作業木 2 本を畳む（open が出し切れなかった木）。
+                                                     手元に在る物が全部 HEAD と同じ中身・HEAD が origin/main の祖先・index の差が削除だけ、
+                                                     のときだけ畳む（本数を数えて見せる）。1 本でも違えば何も消さず rc=1
+
+🚪 出し切りの門（open）: 新しく切った木は git status が 0 行・index.lock 無しのときだけ通し、作業木の git の置き場に
+   印（OPENED_MARK）を置く。既に在る木は、印が在れば通す（席の未 commit は止めない）。印が無ければ
+   手元に無い追跡の紙・index.lock・取り出し途中の lock（initializing）を数え、1 つでも在れば止まる（rc=1）。
+   🔑 close は畳む前に印を消す: `git worktree remove` は紙を先に消し git の置き場（index と印）を最後に消すので、
+      畳む途中で落ちると index の残った ` D` の木に印だけが残る（2 万本の再現で 2,032 本 ` D`・印あり＝実物の 4 本と同じ形）。
+   🔬 取り出しの途中で落ちた木は「在る＝作り直さない」で素通りし、git status で数千本が『消えた』見えのまま残った
+      （誰かがそこで保存すると一括の削除が origin に載る）。kill の再現では index 未書き込み・全件 `D `・
+      initializing の lock が残る形、実物では index は在り一部だけ ` D` の形＝門は形を問わず拾う。
 
 前提:   git 2.38 以上（git merge-tree --write-tree を使う・macOS に元から在る Apple git 2.39 で足りる）。足りなければ撃つ前に「git 2.38 以上が要る」と言って止まる（need_git）。
 
@@ -36,6 +48,8 @@ BRANCH = "main"
 INNER = None   # 中の OS の名前。本陣の scripts の別名の先から読む（_inner）
 ARCHIVED_BOXES = "09アーカイブ/案件"
 PUSH_TRIES = 5
+OPENED_MARK = "honjin_wt-opened"   # 作業木の git の置き場（作業木ごと）に置く「出し切った」印
+REGEN = ("__pycache__", ".DS_Store")   # 畳む口で数えない作り直せる物
 GIT_MIN = (2, 38)   # replay が `git merge-tree --write-tree` を使う（2.38 から）。`--merge-base=`（2.40 から）は使わない＝macOS に元から在る Apple git 2.39 で動く
 
 
@@ -128,6 +142,7 @@ def cmd_open(short_id):
     dest = os.path.join(ws, f"{os.path.basename(root)}-wt-{short_id}")
     inner_dest = os.path.join(dest, INNER)
 
+    fresh_outer = fresh_inner = False
     if os.path.exists(dest):
         if os.path.realpath(dest) not in _worktrees(root):
             raise Stop(2, f"⛔ {dest} は在るが本陣の作業木ではない。⛔ 消さない——持ち主を確かめてから")
@@ -141,6 +156,7 @@ def cmd_open(short_id):
             #    ⚠️ 箱を凍結で 案件/<slug>/ へ動かすときは `git mv --sparse`（外した道へ動かすため）。丸ごと要る席は HONJIN_WT_FULL=1
             git("sparse-checkout", "set", "--no-cone", "/*", f"!/{ARCHIVED_BOXES}/*/", cwd=dest)
         git("checkout", "-q", "--detach", f"{REMOTE}/{BRANCH}", cwd=dest)
+        fresh_outer = True
         print(f"✅ 本陣の作業木を切った: {dest}（detached @ {REMOTE}/{BRANCH}）")
 
     if os.path.exists(inner_dest):
@@ -150,7 +166,12 @@ def cmd_open(short_id):
     else:
         git("fetch", "-q", REMOTE, BRANCH, cwd=inner_root)
         git("worktree", "add", "-q", "--detach", inner_dest, f"{REMOTE}/{BRANCH}", cwd=inner_root)
+        fresh_inner = True
         print(f"✅ 中の OS の作業木を切った: {inner_dest}（detached @ {REMOTE}/{BRANCH}）")
+
+    # 🚪 出し切りの門（中の OS を先に: 本陣の木の status は中の OS を見ない＝別に測る）
+    _gate_full(inner_dest, "中の OS", fresh_inner, inner_root)
+    _gate_full(dest, "本陣", fresh_outer, root)
 
     # 🚪 本陣の hook が席の作業木の中で解けるか（scripts -> 中の OS/scripts の別名を通る）
     hp = git("config", "--get", "core.hooksPath", cwd=dest, check=False).stdout.strip()
@@ -158,6 +179,63 @@ def cmd_open(short_id):
         raise Stop(2, f"🚨 本陣の hook（{hp}/pre-commit）が席の作業木で解けない＝門が黙って撃たれない。commit しない")
     print(dest)
     return 0
+
+
+def _gitdir(top):
+    return git("rev-parse", "--absolute-git-dir", cwd=top).stdout.strip()
+
+
+def _wt_locked_initializing(top):
+    lk = os.path.join(_gitdir(top), "locked")
+    if not os.path.exists(lk):
+        return False
+    with open(lk, encoding="utf-8", errors="replace") as f:
+        return "initializing" in f.read()
+
+
+def _status(top, untracked=True):
+    """git status --porcelain の (XY, 道) の並び（-z で読む・道の引用なし）"""
+    args = ["status", "--porcelain=v1", "-z", "--no-renames"] + ([] if untracked else ["--untracked-files=no"])
+    out = git(*args, cwd=top).stdout.split("\0")
+    return [(e[:2], e[3:]) for e in out if e]
+
+
+def _not_out(top, fresh):
+    """出し切れていない印を 1 文ずつ返す（空なら出し切れている）。
+    fresh（いま切った木）は status 0 行が条件。既に在る木は席の未 commit を止めないよう、手元に無い追跡の紙だけを数える。"""
+    why = []
+    if os.path.exists(os.path.join(_gitdir(top), "index.lock")):
+        why.append("index.lock が残っている（取り出しか書き替えが途中で落ちた）")
+    if _wt_locked_initializing(top):
+        why.append("作業木が取り出し途中の lock（initializing）のまま")
+    st = _status(top, untracked=fresh)
+    if fresh:
+        if st:
+            why.append(f"いま切ったのに git status が {len(st)} 行（0 行のはず）")
+    else:
+        gone = [p for xy, p in st if "D" in xy]
+        if gone:
+            why.append(f"手元に無い追跡の紙が {len(gone)} 本（例: {gone[0]}）")
+    return why
+
+
+def _gate_full(top, label, fresh, repo):
+    mark = os.path.join(_gitdir(top), OPENED_MARK)
+    why = _not_out(top, fresh)
+    if not fresh and os.path.exists(mark):
+        why = [w for w in why if not w.startswith("手元に無い")]   # 印が在れば席の消しは止めない（lock の 2 つは見る）
+        if not why:
+            print(f"✅ 出し切りの門: {label} は前に出し切った印が在る（席の未 commit は見ない）")
+            return
+    if why:
+        raise Stop(1, f"🚨 出し切りの門: {label} の作業木（{top}）が出し切れていない＝ここで保存すると削除が origin に載る。commit しない\n"
+                      + "\n".join(f"   - {w}" for w in why)
+                      + f"\n   ⇒ 中で `python3 scripts/honjin_wt.py close --only-missing` で畳んでから open を撃ち直す"
+                        f"（手元に在る物が HEAD と同じ中身のときだけ畳む）")
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write("出し切った（honjin_wt.py open の門）\n")
+    n = git("ls-files", cwd=top).stdout.count("\n")
+    print(f"✅ 出し切りの門: {label} は git status {'0 行' if fresh else 'に手元の欠け 0 本'}・追跡 {n} 本（印を置いた）")
 
 
 def own_pair(cwd):
@@ -383,11 +461,89 @@ def _assert_clean_pushed(top, label):
         raise Stop(1, f"⛔ 畳まない: {label} に {REMOTE}/{BRANCH} に無い commit が {ahead} 本在る → 先に `push` する")
 
 
-def cmd_close(cwd):
+def _only_missing(top, label, skip=None):
+    """手元に在る物が全部 HEAD と同じ中身か（＝畳んでも何も失わないか）を数える。違えば Stop(1)。
+    → (HEAD の追跡の本数, 手元に在る本数, 手元に無い本数)"""
+    why = []
+    git("fetch", "-q", REMOTE, BRANCH, cwd=top)
+    if git("merge-base", "--is-ancestor", "HEAD", f"{REMOTE}/{BRANCH}", cwd=top, check=False).returncode != 0:
+        why.append(f"HEAD に {REMOTE}/{BRANCH} に無い commit が在る（先に push）")
+    staged = [l for l in git("diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", cwd=top).stdout.split("\0") if l]
+    kinds = staged[0::2]
+    if any(k != "D" for k in kinds):
+        why.append(f"index に削除でない差が {sum(k != 'D' for k in kinds)} 本在る（積んだ変更）")
+    tree = {}
+    for e in git("ls-tree", "-r", "-z", "HEAD", cwd=top).stdout.split("\0"):
+        if e:
+            meta, path = e.split("\t", 1)
+            mode, _, sha = meta.split(" ")
+            tree[path] = (mode, sha)
+    on_disk, extra = [], []
+    for d, dirs, files in os.walk(top):
+        rel_d = os.path.relpath(d, top)
+        dirs[:] = [x for x in dirs if x != ".git" and x not in REGEN
+                   and not (rel_d == "." and skip and x == skip)]
+        names = files + [x for x in dirs if os.path.islink(os.path.join(d, x))]
+        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+        for f in names:
+            if f in REGEN or f == ".git":
+                continue
+            rel = os.path.normpath(os.path.join(rel_d, f))
+            (on_disk if rel in tree else extra).append(rel)
+    if extra:
+        why.append(f"HEAD に無い紙が手元に {len(extra)} 本（例: {extra[0]}）")
+    files = [p for p in on_disk if tree[p][0] != "120000" and not os.path.islink(os.path.join(top, p))]
+    links = [p for p in on_disk if p not in files]
+    differ = []
+    if files:
+        sha = subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=top, input="\n".join(files) + "\n",
+                             capture_output=True, text=True)
+        if sha.returncode != 0:
+            raise Stop(2, f"❌ {label}: hash-object が失敗: {sha.stderr.strip()}")
+        differ += [p for p, h in zip(files, sha.stdout.split()) if h != tree[p][1]]
+    for p in links:
+        blob = git("cat-file", "-p", tree[p][1], cwd=top).stdout if tree[p][0] == "120000" else None
+        if not os.path.islink(os.path.join(top, p)) or os.readlink(os.path.join(top, p)) != blob:
+            differ.append(p)
+    if differ:
+        why.append(f"HEAD と中身が違う紙が {len(differ)} 本（例: {differ[0]}）")
+    if why:
+        raise Stop(1, f"⛔ 畳まない（--only-missing）: {label} の作業木に本物の未保存が在る。何も消していない\n"
+                      + "\n".join(f"   - {w}" for w in why))
+    total = len(tree)
+    print(f"🔢 {label}: HEAD の追跡 {total} 本＝手元に在る {len(on_disk)} 本（全部 HEAD と同じ中身）＋手元に無い {total - len(on_disk)} 本"
+          f"（HEAD は {REMOTE}/{BRANCH} の祖先＝消える物は 0）")
+    return total, len(on_disk), total - len(on_disk)
+
+
+def _drop_marks(*tops):
+    """畳む直前に「出し切った」印を外す（畳む途中で落ちた木を次の open が拾えるように）"""
+    for t in tops:
+        m = os.path.join(_gitdir(t), OPENED_MARK)
+        if os.path.exists(m):
+            os.remove(m)
+
+
+def cmd_close(cwd, only_missing=False):
     top, inner_top = own_pair(cwd)
     root = honjin_root()
+    if only_missing:
+        _only_missing(inner_top, "中の OS")
+        _only_missing(top, "本陣", skip=INNER)
+        _drop_marks(inner_top, top)
+        # 🔑 -f を 2 つ: 未保存の見え（手元に無い追跡の紙）と、取り出し途中の lock（initializing）を越えて畳む。上で中身は突き合わせ済み
+        git("worktree", "remove", "-f", "-f", inner_top, cwd=os.path.join(root, INNER))
+        git("worktree", "remove", "-f", "-f", top, cwd=root)
+        print(f"✅ 畳んだ（--only-missing）: {top}（と中の {INNER}）")
+        return 0
+    for t, label in ((inner_top, "中の OS"), (top, "本陣")):
+        # 🔑 「出し切れていない」の判定は open の門と同じ _not_out の 1 か所だけ（close で別の式を持たない）
+        if any(w.startswith("手元に無い") for w in _not_out(t, fresh=False)):
+            print(f"💡 {label} に手元に無い追跡の紙が在る＝open が出し切れなかった木（畳む途中で落ちた木）なら "
+                  f"`close --only-missing`（中身を HEAD と突き合わせてから畳む・本物の変更が在れば畳まない）", file=sys.stderr)
     _assert_clean_pushed(inner_top, "中の OS")
     _assert_clean_pushed(top, "本陣")       # 本陣の status は .gitignore で 中の OS/ を見ない＝別に測る
+    _drop_marks(inner_top, top)
     git("worktree", "remove", inner_top, cwd=os.path.join(root, INNER))
     git("worktree", "remove", top, cwd=root)
     print(f"✅ 畳んだ: {top}（と中の {INNER}）")
@@ -417,12 +573,14 @@ def main(argv, cwd=None):
             return cmd_sync(cwd)
         if argv == ["close"]:
             return cmd_close(cwd)
+        if argv == ["close", "--only-missing"]:
+            return cmd_close(cwd, only_missing=True)
         if argv[:1] == ["push"] and "--" in argv:
             k = argv.index("--")
             opts, paths = argv[1:k], argv[k + 1:]
             msg = opts[1] if len(opts) == 2 and opts[0] == "-m" else None
             return cmd_push(msg, paths, cwd)
-        print(__doc__.split("\n\n")[2], file=sys.stderr)
+        print(next(b for b in __doc__.split("\n\n") if b.startswith("usage:")), file=sys.stderr)
         return 2
     except Stop as e:
         print(str(e), file=sys.stderr)

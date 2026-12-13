@@ -6,6 +6,10 @@
       陽性対照: 差分ありは今どおり送る／陰性対照: 差分なし・送っていない commit 0 本なら何もしない
    ② 箱の門は commit が触る箱だけを検める。他の席の箱 B が語彙外でも、箱に触れない保存は通る
       陰性対照: 箱 B を含む保存は今どおり止まる。止まったら <道> の下で積んだ index を戻す
+   ③ 出し切りの門: open は新しく切った木の git status 0 行を確かめてから通す。わざと出し切らない木（取り出しの
+      直後に紙が消える）では止まる。既に在る木は印が在れば席の未 commit を止めない（陰性対照）・印が無く紙が欠けていれば止まる
+   ④ 畳む口 close --only-missing: 手元に在る物が全部 HEAD と同じ中身のときだけ畳む。本物の変更・HEAD に無い紙・送っていない
+      commit が 1 つでも在れば畳まない（陰性対照）。kill の形（index 無し・全件 `D `・残りは `??`）も畳める
 🚨 本物の本陣・中の OS には触らない: 毎回、使い捨ての本陣の形（入れ子 2 本＋bare 2 本）を一時ディレクトリに作る。
 """
 import os
@@ -67,6 +71,7 @@ class Shelf(unittest.TestCase):
         os.symlink("検体OS/scripts", os.path.join(hj, "scripts"))
         write(os.path.join(hj, ".gitignore"), "検体OS/\n")
         write(os.path.join(hj, "c.txt"), "base\n")
+        write(os.path.join(hj, "09アーカイブ", "案件", "2000-01-00-凍結", "証跡.md"), "凍結\n")   # open が外す道（sparse）
         os.makedirs(os.path.join(hj, "08プロジェクト"))
         for slug in ("2000-01-01-箱A", "2000-01-02-箱B"):
             run(hj, sys.executable, "scripts/kiroku.py", "box", "--slug", slug, "--title", "検体", "--state", "起案",
@@ -151,6 +156,132 @@ class Shelf(unittest.TestCase):
         self.assertEqual(self.head(self.hj), before)
         self.assertEqual(git(self.w, "diff", "--cached", "--name-only").stdout.strip(), "")
         self.assertEqual(read(os.path.join(self.w, "c.txt")), "一緒に\n")   # 手元は変えない
+
+
+    # ---------- ③ 出し切りの門 ----------
+    def mark(self, top):
+        return os.path.join(git(top, "rev-parse", "--absolute-git-dir").stdout.strip(), "honjin_wt-opened")
+
+    def test_fresh_open_passes_gate_and_marks(self):
+        """陽性対照: いま切った木は status 0 行で門を通り、2 本とも印が置かれる"""
+        p = self.wt_cmd(self.hj, "open", "1111aaaa")
+        self.assertIn("出し切りの門: 中の OS は git status 0 行", p.stdout)
+        self.assertIn("出し切りの門: 本陣 は git status 0 行", p.stdout)
+        w = p.stdout.strip().splitlines()[-1]
+        self.assertFalse(os.path.exists(os.path.join(w, "09アーカイブ", "案件", "2000-01-00-凍結")))   # sparse で外した道は欠けに数えない
+        for top in (w, os.path.join(w, "検体OS")):
+            self.assertEqual(git(top, "status", "--porcelain").stdout, "")
+            self.assertTrue(os.path.exists(self.mark(top)))
+
+    def test_fresh_open_stops_when_not_fully_out(self):
+        """わざと出し切らない木: 取り出しの直後に紙が消える（post-checkout）→ 門が止まり、撃ち直しても止まる"""
+        hook = os.path.join(self.os1, "scripts", "git-hooks", "post-checkout")
+        write(hook, '#!/bin/sh\nrm -f 01商品資産/a.md\n')
+        os.chmod(hook, 0o755)
+        git(self.os1, "add", "scripts/git-hooks/post-checkout")
+        git(self.os1, "commit", "-qm", "出し切らない検体", "--no-verify")
+        git(self.os1, "push", "-q", "origin", "HEAD:main")
+        p = self.wt_cmd(self.hj, "open", "2222bbbb", check=False)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("出し切りの門: 中の OS の作業木", p.stderr)
+        self.assertIn("git status が 1 行", p.stderr)
+        w = os.path.join(os.path.dirname(self.w), "本陣-wt-2222bbbb")
+        self.assertFalse(os.path.exists(self.mark(os.path.join(w, "検体OS"))))
+        p = self.wt_cmd(self.hj, "open", "2222bbbb", check=False)          # 撃ち直し（在る＝作り直さない）でも素通りしない
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("手元に無い追跡の紙が 1 本", p.stderr)
+
+    def test_reopen_with_own_edits_passes(self):
+        """陰性対照: 印の在る木は、席が直した・消した紙が在っても open を止めない"""
+        write(os.path.join(self.wi, "01商品資産", "a.md"), "席の直し\n")
+        os.remove(os.path.join(self.w, "c.txt"))
+        p = self.wt_cmd(self.hj, "open", SID)
+        self.assertIn("前に出し切った印が在る", p.stdout)
+
+    def test_reopen_unmarked_broken_stops_and_clean_passes(self):
+        """印の無い古い木: 紙が欠けていれば止まる／欠けが無ければ通って印を置く"""
+        os.remove(self.mark(self.wi))
+        os.remove(os.path.join(self.wi, "01商品資産", "a.md"))
+        p = self.wt_cmd(self.hj, "open", SID, check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("close --only-missing", p.stderr)
+        git(self.wi, "checkout", "--", "01商品資産/a.md")
+        self.wt_cmd(self.hj, "open", SID)
+        self.assertTrue(os.path.exists(self.mark(self.wi)))
+
+    def test_close_interrupted_leaves_no_mark_and_open_stops(self):
+        """畳む途中で落ちた木（実物の 4 本の形: index は残り一部だけ ` D`）を、次の open が拾う"""
+        git(self.os1, "worktree", "lock", self.wi)                         # remove を落とす
+        p = self.wt_cmd(self.w, "close", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(os.path.exists(self.mark(self.wi)))               # 畳む前に印は外れている
+        git(self.os1, "worktree", "unlock", self.wi)
+        os.remove(os.path.join(self.wi, "01商品資産", "a.md"))             # remove が紙を消した所で落ちた形
+        p = self.wt_cmd(self.hj, "open", SID, check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("手元に無い追跡の紙が 1 本", p.stderr)
+
+    def test_marked_but_index_lock_stops(self):
+        """印が在っても index.lock が残っていれば止める"""
+        gd = git(self.wi, "rev-parse", "--absolute-git-dir").stdout.strip()
+        write(os.path.join(gd, "index.lock"), "")
+        p = self.wt_cmd(self.hj, "open", SID, check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("index.lock", p.stderr)
+        os.remove(os.path.join(gd, "index.lock"))
+
+    # ---------- ④ 畳む口 ----------
+    def break_wi(self, kill_shape=False):
+        """中の OS の木を『消えた見え』にする: 紙 1 本を消す（kill の形は index も消して全件 `D `）"""
+        os.remove(os.path.join(self.wi, "01商品資産", "a.md"))
+        if kill_shape:
+            gd = git(self.wi, "rev-parse", "--absolute-git-dir").stdout.strip()
+            os.remove(os.path.join(gd, "index"))
+            write(os.path.join(gd, "locked"), "initializing\n")
+
+    def assert_kept(self, p):
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("畳まない", p.stderr)
+        self.assertTrue(os.path.isdir(self.wi) and os.path.isdir(self.w))
+
+    def test_close_only_missing_folds_missing_only(self):
+        """陽性対照: 手元に無い紙だけ → 本数を見せて畳む。origin は動かない。素の close は畳まずに口を教える"""
+        self.break_wi()
+        before = self.head(self.hj), self.head(self.os1)
+        p = self.wt_cmd(self.w, "close", check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("close --only-missing", p.stderr)
+        p = self.wt_cmd(self.w, "close", "--only-missing")
+        self.assertIn("手元に無い 1 本", p.stdout)
+        self.assertFalse(os.path.exists(self.w))
+        self.assertEqual((self.head(self.hj), self.head(self.os1)), before)
+        self.wt_cmd(self.hj, "open", SID)                                   # 畳んだ後は切り直せる
+
+    def test_close_only_missing_folds_kill_shape(self):
+        """kill の形（index 無し・initializing の lock）も中身を突き合わせて畳む"""
+        self.break_wi(kill_shape=True)
+        p = self.wt_cmd(self.w, "close", "--only-missing")
+        self.assertIn("手元に無い 1 本", p.stdout)
+        self.assertFalse(os.path.exists(self.w))
+
+    def test_close_only_missing_keeps_real_edit(self):
+        """陰性対照: 本物の変更が 1 本混じれば畳まない"""
+        self.break_wi()
+        write(os.path.join(self.wi, ".gitignore"), "直した\n")
+        self.assert_kept(self.wt_cmd(self.w, "close", "--only-missing", check=False))
+
+    def test_close_only_missing_keeps_untracked(self):
+        """陰性対照: HEAD に無い紙（本陣側）が 1 本在れば畳まない"""
+        self.break_wi()
+        write(os.path.join(self.w, "新しい紙.md"), "未保存\n")
+        self.assert_kept(self.wt_cmd(self.w, "close", "--only-missing", check=False))
+
+    def test_close_only_missing_keeps_unpushed_commit(self):
+        """陰性対照: 送っていない commit が在れば畳まない"""
+        write(os.path.join(self.w, "c.txt"), "未送り\n")
+        git(self.w, "commit", "-qm", "未送り", "--no-verify", "--", "c.txt")
+        self.break_wi()
+        self.assert_kept(self.wt_cmd(self.w, "close", "--only-missing", check=False))
 
 
 if __name__ == "__main__":
