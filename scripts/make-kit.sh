@@ -33,7 +33,7 @@ GATE="$ROOT/scripts/check-distributable.sh"
 
 # ============================== 配る物（固定リスト。`scripts/*` を舐めない）==============================
 # 当社固有の生成器（course/・register/・経理/・mirror_*.py・build_distribution_ledgers.py ほか）は入れない。足すならここに 1 行
-KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py"
+KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py gate_demoto.py"
 KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh"
 # 資産の引き上げ席が呼ぶ道具（下の 2 行で合わせて 11 本＝kit-ingest 10 ＋ sms 1。無いとその席は配っても最初の門で止まる）
 KIT_INGEST="verify_complete.py verify_pages.py fetch_one.py transcribe_loop.py drive_put.py build_ledger.py manifest_add.py inventory_youtube.py verify_cards.py gate.py"
@@ -310,6 +310,10 @@ selftest() {
   # 🕘 実行の列の窓の読み方: 括弧の外の英語の語で面の英語名の便を引く（2 本の便に出る語・括弧の途中では引かない）・+0900 と Z を同じ時差で並べる（箱 n=6349）
   python3 "$kit/scripts/test_build_scope_progress_runname.py" > "$t/runname.log" 2>&1 || { cat "$t/runname.log"; die "selftest: 窓の便名と時差の試し（test_build_scope_progress_runname.py）が赤"; }
   echo "🔬 selftest: ✅ 窓の便名を括弧の外の英語名でも引き、+0900 と Z を同じ時差で並べる"
+  # 📑 出どころの門（孔明が答えの紙を出す前に撃つ）: 器の中で selftest が緑（墓標へ移った箱の道は通る・どちらにも無い道は落ちる を含む・箱 n=6740）
+  ( cd "$kit" && python3 -I scripts/gate_demoto.py --selftest > "$t/demoto.log" 2>&1 ) || { cat "$t/demoto.log"; die "selftest: 器の中で出どころの門（gate_demoto.py）の selftest が赤"; }
+  grep -q '09アーカイブ/案件/' "$kit/scripts/gate_demoto.py" || die "selftest: 器の gate_demoto.py が墓標（09アーカイブ/案件/）を引かない"
+  echo "🔬 selftest: ✅ 器の中で出どころの門の selftest が緑（墓標へ移った箱の道も引く）"
   ( cd "$kit" && python3 scripts/kiroku.py box --slug 2000-01-01-検体 --title 検体 --state 起案 --owner AOS設置 --absorb なし > /dev/null ) || die "selftest: kiroku.py box が落ちた"
   ( cd "$kit" && python3 scripts/kiroku.py --check 08プロジェクト > /dev/null ) || die "selftest: kiroku.py --check が正しい箱で落ちる"
   step "4-1 routine だけの機体（~/.claude/scheduler/ が無く ~/.claude/routine/ だけ）で生成器 2 本が走る（負制御こみ）"
