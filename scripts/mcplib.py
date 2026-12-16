@@ -9,7 +9,9 @@
 
 ⛔ 機体固有の道を焼かない。サーバの道はこの順で自分で見つける:
    1. 環境変数 `BLUELAMP_MCP_CMD`（空白区切り。どんな入れ方でもここで上書きできる）
-   2. `npm root -g` が指す `bluelamp/dist/lib/mcp-server/index.cjs` ＋ PATH 上の node
+   2. bluelamp の置き場の候補を `_mcp._candidates()` から引く（探し方は器の中でそこ 1 か所＝同じ事実を 2 か所に持たせない・箱 n=6754）。
+      `<置き場>/dist/lib/mcp-server/index.cjs` が在る最初の物を、その置き場と同じ prefix の `bin/node`（無ければ `_mcp.node_bin()`）で撃つ。
+      🔑 時計（launchd）の素の PATH には npm も nvm の node も無い＝nvm に入れた機体でも `_candidates()` は nvm の版を引く
    3. 見つからなければ **はっきり落ちる**（⛔ 黙って 0 件を返さない）
 
 使い方:
@@ -22,12 +24,17 @@
 import json
 import os
 import shlex
-import shutil
 import subprocess
+import sys
 import threading
 import time
 
-SERVER_REL = os.path.join("bluelamp", "dist", "lib", "mcp-server", "index.cjs")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:   # 隣の _mcp を、どこから import されても引く（巡回の起動子は import をたどって隣へ写す）
+    sys.path.insert(0, _HERE)
+import _mcp  # noqa: E402 — 置き場の探し方と node の選び方の正本（同じ器の隣）
+
+_SERVER = ("dist", "lib", "mcp-server", "index.cjs")
 
 
 def server_cmd():
@@ -35,37 +42,25 @@ def server_cmd():
     env = os.environ.get("BLUELAMP_MCP_CMD")
     if env:
         return shlex.split(env)
-
-    node = shutil.which("node")
     tried = []
-    roots = []
-    try:
-        out = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True, timeout=30)
-        if out.returncode == 0 and out.stdout.strip():
-            roots.append(out.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    # npm が無い機体のための控え（見つからなければ黙って飛ばす）
-    for p in ("/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules",
-              os.path.expanduser("~/.npm-global/lib/node_modules")):
-        if p not in roots:
-            roots.append(p)
-
-    for r in roots:
-        cand = os.path.join(r, SERVER_REL)
-        tried.append(cand)
-        if os.path.exists(cand):
-            if not node:
+    for c in _mcp._candidates():
+        c = os.path.abspath(os.path.expanduser(c))
+        if c in tried:
+            continue
+        tried.append(c)
+        srv = os.path.join(c, *_SERVER)
+        if os.path.isfile(srv):
+            # <prefix>/lib/node_modules/bluelamp → <prefix>/bin/node（入れた node と同じ版で撃つ）
+            node = _mcp.node_bin(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(c))), "bin", "node"))
+            if not os.path.isabs(node):
                 raise RuntimeError(
-                    "BlueLamp の口は見つかったが node が PATH に無い。\n"
-                    f"  口: {cand}\n"
-                    "  非対話の SSH では PATH に乗らないことがある。"
-                    "`BLUELAMP_MCP_CMD='<nodeのフルパス> <上の道>'` で渡す。")
-            return [node, cand]
-
+                    "BlueLamp の口は見つかったが node が見つからない。\n"
+                    f"  口: {srv}\n"
+                    "  `BLUELAMP_MCP_CMD='<nodeのフルパス> <上の道>'` で渡す。")
+            return [node, srv]
     raise RuntimeError(
         "BlueLamp の口（MCP サーバ）が見つからない。⛔ これは「0 件」ではなく「取得不能」。\n"
-        "  探した所:\n    " + "\n    ".join(tried) + "\n"
+        f"  探した置き場 {len(tried)} か所:\n    " + "\n    ".join(tried) + "\n"
         "  直し方: `npm i -g bluelamp` で入れるか、"
         "`BLUELAMP_MCP_CMD='<node> <index.cjs の道>'` で道を渡す。")
 
