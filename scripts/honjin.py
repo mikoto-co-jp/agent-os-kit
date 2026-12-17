@@ -740,6 +740,9 @@ def selftest():
     t = tempfile.mkdtemp(prefix="honjin-selftest-")
     env_pj = os.path.join(t, "projects.json")
     os.environ["HONJIN_PROJECTS_JSON"] = env_pj
+    # 検体のリポの保存に要る名前は selftest の中でだけ与える（機体全体の git の名前の設定が無い機体でも通る・在る機体の設定は変えない）
+    for k, v in (("GIT_AUTHOR_NAME", "k"), ("GIT_COMMITTER_NAME", "k"), ("GIT_AUTHOR_EMAIL", "k@example.invalid"), ("GIT_COMMITTER_EMAIL", "k@example.invalid")):
+        os.environ.setdefault(k, v)
 
     def shelf(d, desk=DESK_OLD):
         for x in (RULES, desk, "08プロジェクト/2000-01-01-検体", "09アーカイブ/案件", "docs", "01商品資産", "scripts/git-hooks", "11一時ファイル"):

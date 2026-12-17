@@ -286,6 +286,13 @@ selftest() {
   ( cd "$kp/scripts/kit/scripts/kit-ingest" && python3 -c 'import verify_complete' ) || die "selftest: kit-ingest/verify_complete を import できない"
   mkdir -p "$kp/scripts/kit/scripts/__pycache__" && printf '%s\n' "$HOME/検体の機体の道" > "$kp/scripts/kit/scripts/__pycache__/検体.cpython-0.pyc"
   bash "$GATE" "$kp/scripts/kit/scripts/__pycache__/検体.cpython-0.pyc" > /dev/null 2>&1 && die "selftest: 機体の道を入れた .pyc を門が数えない（1-1 の負制御が組めない）"
+  # 🐧 ホームの道は機体の OS を問わず数える＝この機体の $HOME に頼らず、Mac・Linux・root の 3 つの形を 1 本ずつ門に当てる（どの機体で撃っても同じ負制御）
+  local hp; for hp in Users/検体 home/検体 root; do
+    printf '%s\n' "/$hp/検体の道" > "$t/home-path.md"
+    bash "$GATE" "$t/home-path.md" > /dev/null 2>&1 && die "selftest: ホームの道 /${hp}/ を入れた行を門が数えない（1-1 の負制御）"
+  done
+  printf '%s\n' "/homepage/検体" > "$t/home-path.md"
+  bash "$GATE" "$t/home-path.md" > /dev/null 2>&1 || die "selftest: ホームの道でない /homepage/ を門が数えた（陰性の対照）"
   bash "$kp/scripts/make-kit.sh" "$t/kit-pyc-out" > "$t/cut-pyc.log" 2>&1 || { cat "$t/cut-pyc.log"; die "selftest: __pycache__ の在る写しから切り出すと落ちる（.pyc を拾った）"; }
   [ -z "$(find "$t/kit-pyc-out" \( -name '__pycache__' -o -name '*.pyc' \) -print)" ] || die "selftest: 切り出した器に __pycache__ か .pyc が入った"
   step "3 fill（{名前} を埋める・冪等・scripts/ には触れない）"
