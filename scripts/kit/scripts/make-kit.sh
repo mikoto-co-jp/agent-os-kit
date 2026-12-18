@@ -33,7 +33,7 @@ GATE="$ROOT/scripts/check-distributable.sh"
 
 # ============================== 配る物（固定リスト。`scripts/*` を舐めない）==============================
 # 当社固有の生成器（course/・register/・経理/・mirror_*.py・build_distribution_ledgers.py ほか）は入れない。足すならここに 1 行
-KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_kiroku_kit.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
+KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_kiroku_kit.py test_kiroku_reply_place.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
 KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh"
 # 資産の引き上げ席が呼ぶ道具（下の 2 行で合わせて 11 本＝kit-ingest 10 ＋ sms 1。無いとその席は配っても最初の門で止まる）
 KIT_INGEST="verify_complete.py verify_pages.py fetch_one.py transcribe_loop.py drive_put.py build_ledger.py manifest_add.py inventory_youtube.py verify_cards.py gate.py"
@@ -340,6 +340,7 @@ selftest() {
   echo "🔬 selftest: ✅ 便の台帳の道具は 8 段（cron のずれを数え、cron の欄だけを直す）"
   # 🗝 kiroku.py: kotae を箱の slug でも結ぶ・主君の手番の頭 決める:／やる:／見る:（会員の頼みの対照 4 つ・2026-12-18）
   python3 "$kit/scripts/test_kiroku_kit.py" > "$t/kiroku-kit.log" 2>&1 || { cat "$t/kiroku-kit.log"; die "selftest: kiroku.py の slug の結び方と頭の門の試し（test_kiroku_kit.py）が赤"; }
+  python3 "$kit/scripts/test_kiroku_reply_place.py" > "$t/kiroku-reply.log" 2>&1 || { cat "$t/kiroku-reply.log"; die "selftest: kiroku.py の任意の鍵 返事の場所 の試し（test_kiroku_reply_place.py）が赤"; }
   echo "🔬 selftest: ✅ kotae が箱の slug でも結び（前方一致・焼き先・日付の陰性こみ）・頭の無い主君の手番を新しい箱だけ赤にする"
   # 📑 出どころの門（孔明が答えの紙を出す前に撃つ）: 器の中で selftest が緑（墓標へ移った箱の道は通る・どちらにも無い道は落ちる を含む・箱 n=6740）
   ( cd "$kit" && python3 -I scripts/gate_demoto.py --selftest > "$t/demoto.log" 2>&1 ) || { cat "$t/demoto.log"; die "selftest: 器の中で出どころの門（gate_demoto.py）の selftest が赤"; }

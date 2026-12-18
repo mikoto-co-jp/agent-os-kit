@@ -69,6 +69,10 @@ MATERIAL_HEAD = "決裁待ちの材料"   # 手番 の『誰が』が 主君 の
 # 08プロジェクト/<箱>/status.md の frontmatter 10 項目（この順）。これ以外の鍵は --check が弾く
 BOX_KEYS = ("title", "state", "手番", "owner", "resume", "next", "absorb", "due", "tmp_ttl", "updated")
 BOX_EMPTY_OK = ("手番", "resume", "next", "due", "tmp_ttl")
+# 任意の鍵（在っても無くてもよい・box は在る時だけ書く）。返事の場所＝返事の見張り（CTO の器 scripts/reply_watch）が読む場所で、
+#   書式の正本は見張りの core.py（ここに写さない）。手番を 先方 にする席が同じ 1 手で書く（無ければ `無し（理由）`・CTO 箱 n=6883）。
+#   社の表の棚では表の reply_place が正本＝紙に書かない（同じ事を 2 か所に持たない）
+BOX_OPTIONAL = ("返事の場所",)
 # 旧書式の鍵 → 寄せ先（--check が理由に出す）。2026-10-02 主君裁定（帳簿 id=3117）で 3 欄とも退役
 BOX_LEGACY = {"until": "手番（誰が｜何を（期待日 YYYY-MM-DD）｜🔬 先に撃った実測）",
               "ask": "手番: 主君｜…｜🔬 … ＋ 本文の `## 決裁待ちの材料`（問い／選択肢／推奨／決めないと）",
@@ -125,7 +129,8 @@ def body_of(text):
 
 
 def dump_frontmatter(values):
-    return "---\n" + "".join(f"{k}: {one_line(values.get(k))}\n" for k in BOX_KEYS) + "---\n"
+    keys = [x for k in BOX_KEYS for x in ([k] + [o for o in BOX_OPTIONAL if one_line(values.get(o))] if k == "手番" else [k])]
+    return "---\n" + "".join(f"{k}: {one_line(values.get(k))}\n" for k in keys) + "---\n"
 
 
 def missing(values):
@@ -406,7 +411,9 @@ def check_values(fm, body=""):
     why = [f"{k} なし" for k in missing(fm)]
     why += [f"旧書式 {k}: → {to}" for k, to in BOX_LEGACY.items() if k in fm]
     why += [f"表に無いキー: {k}（writer が決まっていない項目を増やさない）" for k in fm
-            if k not in BOX_KEYS and k not in BOX_LEGACY]
+            if k not in BOX_KEYS and k not in BOX_OPTIONAL and k not in BOX_LEGACY]
+    if "on_table" in globals() and on_table(fm):
+        why += [f"{k} は社の表に書く（hand_off の reply_place）・紙に書かない" for k in BOX_OPTIONAL if k in fm]
     r = why_state(fm)
     if r:
         why.append(r)
@@ -439,13 +446,13 @@ def dup_keys(text):
 # ---------- box ----------
 def cmd_box(a):
     path = os.path.join(a.root or BOX_DIR, a.slug, "status.md")
-    given = {k: getattr(a, k) for k in BOX_KEYS if k != "updated" and getattr(a, k) is not None}
+    given = {k: getattr(a, k) for k in BOX_KEYS + BOX_OPTIONAL if k != "updated" and getattr(a, k) is not None}
     existing, body = {}, None
     if os.path.exists(path):
         text = open(path, encoding="utf-8").read()
         existing = parse_frontmatter(text) or {}
         body = body_of(text)
-    values = {k: existing.get(k, "") for k in BOX_KEYS}
+    values = {k: existing.get(k, "") for k in BOX_KEYS + BOX_OPTIONAL}
     values.update(given)
     values["updated"] = dt.date.today().isoformat()
     if body is None:
@@ -707,7 +714,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("box", help="08プロジェクト/<slug>/status.md の frontmatter")
     p.add_argument("--slug", required=True)
-    for k in BOX_KEYS:
+    for k in BOX_KEYS + BOX_OPTIONAL:
         if k != "updated":
             p.add_argument(f"--{k}", dest=k, default=None)
     p.add_argument("--root", help="箱の親（既定 <棚>/08プロジェクト/）")
