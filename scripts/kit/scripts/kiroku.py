@@ -17,6 +17,7 @@ BOX_KEYS はこの棚の箱の鍵で、CTO の箱の鍵（n・配車・repo・sc
             python3 scripts/kiroku.py --check 08プロジェクト/*/status.md
   kotae     答え済みの手番を残さない（巡回の席が毎周撃つ）。既定は並べるだけ・--apply で 手番 を「孔明｜主君の答え id=… をこの箱に落とす」へ替え、next に答えの id を書く
             結び方は器（CTO リポ scripts/kiroku.py の kotae）と同じ: 手番の『何を』の「答えの紙 <紙> … <鍵>」を帳簿の 焼き先＝答え の行に探す
+            答えの紙の無い主君の手番は箱の slug 1 語で引き、焼き先 答え／任せる・対象が slug を語として名指す・日付が箱の updated 以後の行で結ぶ
             python3 scripts/kiroku.py kotae 08プロジェクト                  見るだけ（どこで撃ってもよい・rc 0）
             python3 scripts/kiroku.py kotae "$W/08プロジェクト" --apply   書く＝席の作業木の中だけ（W=$(python3 scripts/honjin_wt.py open <short_id> | tail -1)）
               ⛔ 本体の作業木（全席の作業場所）では --apply を拒む（rc 2・1 字も書かない）。書いた道を stdout に 1 行ずつ＝honjin_wt.py push -- に渡す
@@ -57,6 +58,12 @@ RETIRED_DARE = "時間"   # CTO 2026-09-24 主君直命（帳簿 id=1728）で�
 # 先方 の手番は 何を に `期待日 YYYY-MM-DD` を必ず書く（主君裁定 2026-09-18・帳簿 id=475「外部待ちは相手の答えの後にこちらの続きが在る箱だけ・期待日は日付必須」を手番へ移した）。
 #   期待日を書けない＝こちらの続きが無い（投げ終わり）→ 完了 にして resume を書き 09アーカイブ/案件/ へ
 EXPECT_RE = re.compile(r"期待日\s*(\d{4}-\d{2}-\d{2})")
+# 主君の手番の『何を』の頭（会員の頼み 2026-12-18・CTO の器と同じ 3 語）: 決める:＝判断／やる:＝体の手／見る:＝読む・確かめる（全角の ： も同じ）。
+#   （判断）・（主君の判断）は 決める: の古い書き方として通す。⛔ 既存の箱を一括で赤にしない＝updated が ATAMA_SINCE 以後の箱だけ赤。
+#   🔑 同じ 3 語を「紙を出す前の門」など他の道具も読む＝語を変えるなら先に器を使う会員へ知らせる。
+ATAMA_RX = re.compile(r"^\s*(決める|やる|見る)[:：]")
+JUDGE_MARK = re.compile(r"（(?:主君の)?判断）")
+ATAMA_SINCE = "2026-12-18"
 MATERIAL_HEAD = "決裁待ちの材料"   # 手番 の『誰が』が 主君 の箱は、本文に `## 決裁待ちの材料`（問い／選択肢／推奨／決めないと）
 
 # 08プロジェクト/<箱>/status.md の frontmatter 10 項目（この順）。これ以外の鍵は --check が弾く
@@ -147,8 +154,21 @@ def expect_of(raw):
     return m.group(1) if m else ""
 
 
-def why_teban(raw, body=""):
-    """`手番:` の 1 行（と 主君 なら本文）が書式に反していれば理由を並べて返す（空なら合格）。"""
+def atama_of(what):
+    """『何を』の頭（決める／やる／見る）か None（純関数）。"""
+    m = ATAMA_RX.match(what or "")
+    return m.group(1) if m else None
+
+
+def atama_new(date):
+    """日付が ATAMA_SINCE 以後か（読めない日付は新しくない＝既存を赤にしない）。"""
+    d = one_line(date)
+    return bool(DATE_RE.match(d)) and d >= ATAMA_SINCE
+
+
+def why_teban(raw, body="", atama=False):
+    """`手番:` の 1 行（と 主君 なら本文）が書式に反していれば理由を並べて返す（空なら合格）。
+    atama＝updated が ATAMA_SINCE 以後の箱（主君の手番の『何を』に 決める:／やる:／見る: の頭を求める）。"""
     raw = one_line(raw)
     if not raw:
         return []
@@ -167,6 +187,9 @@ def why_teban(raw, body=""):
     if who == "主君":
         if "🔬" not in raw:
             why.append("手番 の『誰が』が 主君 なのに 🔬 が無い（主君に出す前に自分で撃った実測を同じ行に書く）")
+        if atama and not atama_of(what) and not JUDGE_MARK.search(what):
+            why.append("主君 の手番の『何を』に頭が無い。頭に 決める:（判断）／やる:（体の手）／見る:（読む・確かめる）のどれかを書く"
+                       "（全角の ： も可・（判断）は 決める: の古い書き方として通す）")
         if MATERIAL_HEAD not in (body or ""):
             why.append(f"手番 の『誰が』が 主君 なのに、本文に `## {MATERIAL_HEAD}` が無い"
                        "（問い／選択肢／推奨／決めないと を書く。体を動かす頼みなら 選択肢 は空でよい）")
@@ -252,6 +275,8 @@ KOTAE_SHEET_RX = re.compile(r"答えの紙\s*(\d{1,2}/\d{1,2}|(?=[0-9A-Za-z]*[A-
 KOTAE_KEY_RX = re.compile(r"(?<![A-Za-z0-9_./-])[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![A-Za-z0-9_./-])")
 KOTAE_DROP_RX = re.compile(r"https?://\S+|~?/[^\s（）()・]+")
 KOTAE_MARK = "答え"
+# 答えの紙の無い主君の手番を箱の slug で結ぶとき数える焼き先（会員の頼み 2026-12-18・CTO の器と同じ）。在庫・手が要った の行も slug を名指すので絞る
+KOTAE_SLUG_MARKS = ("答え", "任せる")
 KOTAE_LIMIT = 50
 
 
@@ -277,8 +302,23 @@ def kotae_names(target, sheet, key):
                 and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(key)}(?![A-Za-z0-9_-])", target))
 
 
+def kotae_slug_names(target, slug):
+    """帳簿の行の 対象 が箱の slug を語として名指すか（純関数・CTO の器と同じ）。前方一致で別の箱を拾わない:
+    前が [0-9A-Za-z_-] でない／後ろが行末か 空白・）)」』、。,/｜|・ のどれか。"""
+    return bool(re.search(rf"(?<![0-9A-Za-z_-]){re.escape(slug)}(?=$|[\s）)」』、。,/｜|・])", target or ""))
+
+
+def kotae_slug_hits(rows, slug, updated):
+    """slug で結ぶ答えの行の id（純関数）: 焼き先が 答え／任せる・対象が slug を名指す・帳簿の日付が箱の updated 以後。
+    updated が読めない箱は結ばない（古い答えで新しい問いを閉じない）。"""
+    u = one_line(updated)
+    if not DATE_RE.match(u):
+        return []
+    return [i for i, mark, tgt, day in rows if mark in KOTAE_SLUG_MARKS and day >= u and kotae_slug_names(tgt, slug)]
+
+
 def kotae_parse(text):
-    """ledger_search の返り → (全数, [(id, 焼き先, 対象)])。形が違えば ValueError（⛔ 読めない返りを 0 件にしない）。"""
+    """ledger_search の返り → (全数, [(id, 焼き先, 対象, 日付)])。形が違えば ValueError（⛔ 読めない返りを 0 件にしない）。"""
     lines = (text or "").splitlines()
     m = re.match(r"total_matched=(\d+) / 返した件数=(\d+)", lines[0] if lines else "")
     if not m:
@@ -289,7 +329,7 @@ def kotae_parse(text):
             f = line.split(" | ")
             if len(f) < 9:
                 raise ValueError(f"帳簿の行の欄が足りない（{len(f)} 欄）")
-            rows.append((f[0][3:].strip(), f[-1].strip(), " | ".join(f[6:-2])))
+            rows.append((f[0][3:].strip(), f[-1].strip(), " | ".join(f[6:-2]), f[2].strip()))
     if len(rows) != int(m.group(2)):
         raise ValueError(f"返した件数 {m.group(2)} と行の数 {len(rows)} が合わない")
     return int(m.group(1)), rows
@@ -356,7 +396,7 @@ def check_values(fm, body=""):
         r = f(fm.get(k))
         if r:
             why.append(r)
-    why += why_teban(fm.get("手番"), body)
+    why += why_teban(fm.get("手番"), body, atama_new(fm.get("updated")))
     for k in ("updated", "due"):
         v = one_line(fm.get(k))
         if v and not DATE_RE.match(v):
@@ -523,20 +563,33 @@ def cmd_kotae(a):
             continue
         name = rel(sp)
         sheet, keys = kotae_keys(teban_parts(fm.get("手番"))[1])
-        if sheet is None:
-            print(f"結べない: {name}（{keys}）", file=sys.stderr)
-            continue
         def look(term):
             if term not in cache:
                 cache[term] = kotae_lookup(term)
             return cache[term]
+        if sheet is None:
+            # 答えの紙が無い主君の手番は、箱の slug 1 語で引く（答えが会話・Bトークで来ても閉じられるように）
+            slug = os.path.basename(os.path.dirname(os.path.abspath(sp)))
+            try:
+                total, rows = look(slug)
+            except OSError as e:
+                print(f"🚨 測れない（exit 2・1 字も書いていない）: {e}", file=sys.stderr)
+                return 2
+            hit = kotae_slug_hits(rows, slug, fm.get("updated"))
+            if hit:
+                plans.append((name, sp, raw, sorted(set(hit), key=int)))
+            elif total > len(rows):
+                unsure.append(f"{name}（slug・帳簿の返りが {len(rows)}/{total} 件で切れた）")
+            else:
+                print(f"結べない: {name}（{keys}・slug を名指す 答え／任せる の行も updated 以後に無い）", file=sys.stderr)
+            continue
         ids, left = [], []
         try:
             by_sheet = look(sheet) if "/" not in sheet else None      # 日付の紙は字面で引けない（11/8 と 11/08）＝鍵だけで引く
             for k in keys:
                 if by_sheet is not None:
                     total, rows = by_sheet
-                    hit = [i for i, mark, tgt in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
+                    hit = [i for i, mark, tgt, _d in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
                     if hit:
                         ids += hit
                         continue
@@ -544,7 +597,7 @@ def cmd_kotae(a):
                         left.append(k)
                         continue
                 total, rows = look(k)
-                hit = [i for i, mark, tgt in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
+                hit = [i for i, mark, tgt, _d in rows if mark == KOTAE_MARK and kotae_names(tgt, sheet, k)]
                 if hit:
                     ids += hit
                 elif total > len(rows):

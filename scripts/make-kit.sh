@@ -33,7 +33,7 @@ GATE="$ROOT/scripts/check-distributable.sh"
 
 # ============================== 配る物（固定リスト。`scripts/*` を舐めない）==============================
 # 当社固有の生成器（course/・register/・経理/・mirror_*.py・build_distribution_ledgers.py ほか）は入れない。足すならここに 1 行
-KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py gate_demoto.py"
+KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_kiroku_kit.py gate_demoto.py"
 KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh"
 # 資産の引き上げ席が呼ぶ道具（下の 2 行で合わせて 11 本＝kit-ingest 10 ＋ sms 1。無いとその席は配っても最初の門で止まる）
 KIT_INGEST="verify_complete.py verify_pages.py fetch_one.py transcribe_loop.py drive_put.py build_ledger.py manifest_add.py inventory_youtube.py verify_cards.py gate.py"
@@ -147,10 +147,19 @@ cut() {
   cat > "$OUT/scripts/git-hooks/pre-commit" <<'SH'
 #!/bin/sh
 # pre-commit（配線: git config core.hooksPath scripts/git-hooks）
-# 4 本を順に撃つ。1 本でも落ちたら commit しない。強行は --no-verify
+# 4 本を順に撃ち、続けて会員の門（scripts/local/git-hooks/*.sh）を撃つ。1 本でも落ちたら commit しない。強行は --no-verify
 #   秘密（鍵・接続文字列）／PII（口座・カード・個人番号）／死んだ参照（改訂される紙が指す実在しないパス）／箱（08プロジェクト/ の status.md が語彙表に合うか）
 D=$(dirname "$0"); FAIL=0
 for h in pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh; do sh "$D/$h" || FAIL=1; done
+# 会員の門の差し込み口: scripts/local/git-hooks/*.sh が在れば名前の順に撃つ（1 本でも落ちたら commit しない）。
+#   🔑 器のこのファイルを直さずに自分の門を足す口（scripts/local は会員の物＝取り込みで替えない）。無ければ今と同じ
+L="$D/../local/git-hooks"
+if [ -d "$L" ]; then
+  for h in "$L"/*.sh; do
+    [ -f "$h" ] || continue
+    sh "$h" || { echo "❌ 会員の門で落ちた: scripts/local/git-hooks/$(basename "$h")" >&2; FAIL=1; }
+  done
+fi
 exit $FAIL
 SH
   chmod +x "$OUT"/scripts/git-hooks/* "$OUT"/scripts/*.sh "$OUT"/scripts/sms/*.sh; echo "  + scripts/git-hooks/pre-commit（書き下ろし）"
@@ -317,6 +326,9 @@ selftest() {
   # 🕘 実行の列の窓の読み方: 括弧の外の英語の語で面の英語名の便を引く（2 本の便に出る語・括弧の途中では引かない）・+0900 と Z を同じ時差で並べる（箱 n=6349）
   python3 "$kit/scripts/test_build_scope_progress_runname.py" > "$t/runname.log" 2>&1 || { cat "$t/runname.log"; die "selftest: 窓の便名と時差の試し（test_build_scope_progress_runname.py）が赤"; }
   echo "🔬 selftest: ✅ 窓の便名を括弧の外の英語名でも引き、+0900 と Z を同じ時差で並べる"
+  # 🗝 kiroku.py: kotae を箱の slug でも結ぶ・主君の手番の頭 決める:／やる:／見る:（会員の頼みの対照 4 つ・2026-12-18）
+  python3 "$kit/scripts/test_kiroku_kit.py" > "$t/kiroku-kit.log" 2>&1 || { cat "$t/kiroku-kit.log"; die "selftest: kiroku.py の slug の結び方と頭の門の試し（test_kiroku_kit.py）が赤"; }
+  echo "🔬 selftest: ✅ kotae が箱の slug でも結び（前方一致・焼き先・日付の陰性こみ）・頭の無い主君の手番を新しい箱だけ赤にする"
   # 📑 出どころの門（孔明が答えの紙を出す前に撃つ）: 器の中で selftest が緑（墓標へ移った箱の道は通る・どちらにも無い道は落ちる を含む・箱 n=6740）
   ( cd "$kit" && python3 -I scripts/gate_demoto.py --selftest > "$t/demoto.log" 2>&1 ) || { cat "$t/demoto.log"; die "selftest: 器の中で出どころの門（gate_demoto.py）の selftest が赤"; }
   grep -q '09アーカイブ/案件/' "$kit/scripts/gate_demoto.py" || die "selftest: 器の gate_demoto.py が墓標（09アーカイブ/案件/）を引かない"
@@ -383,6 +395,18 @@ selftest() {
   step "5-2 秘密の門の双子（器の写しと棚の門の差を数え・両方の --selftest を撃つ）"
   secret_twin "$ROOT/scripts/git-hooks/pre-commit-secret.sh" "$KIT/scripts/git-hooks/pre-commit-secret.sh" || die "selftest: 秘密の門の器の写しが棚の門と違うか、--selftest が通らない" 3
   secret_twin "$kit/scripts/git-hooks/pre-commit-secret.sh" "$kit/scripts/kit/scripts/git-hooks/pre-commit-secret.sh" > /dev/null || die "selftest: 切り出した器の秘密の門と、その中の器の写しが違う" 3
+  step "5-3 会員の門の差し込み口（scripts/local/git-hooks/*.sh・無い／rc 0／rc 1）"
+  mkdir -p "$kit/scripts/local/git-hooks"
+  printf '#!/bin/sh\nexit 0\n' > "$kit/scripts/local/git-hooks/a-通る.sh"
+  ( cd "$kit" && sh scripts/git-hooks/pre-commit > /dev/null 2>&1 ) || die "selftest: rc 0 の会員の門 1 本で pre-commit が落ちる"
+  printf '#!/bin/sh\nexit 1\n' > "$kit/scripts/local/git-hooks/b-落ちる.sh"
+  if ( cd "$kit" && sh scripts/git-hooks/pre-commit > /dev/null 2> "$t/local-hook.err" ); then
+    echo "🚨 selftest: rc 1 の会員の門を置いたのに pre-commit が通った（差し込み口が死んでいる）"; rm -rf "$t"; exit 3
+  fi
+  grep -q 'b-落ちる.sh' "$t/local-hook.err" || die "selftest: 会員の門で落ちたとき、どの .sh で落ちたかを出さない"
+  rm -rf "$kit/scripts/local"
+  ( cd "$kit" && sh scripts/git-hooks/pre-commit > /dev/null 2>&1 ) || die "selftest: 会員の門を消した後（無い＝今と同じ）に pre-commit が落ちる"
+  echo "🔬 selftest: ✅ 会員の門の差し込み口（無い＝今と同じ・rc 0 は通る・rc 1 は落ちてどの .sh かを出す）"
   step "6 門の負制御 A（語彙外の state で pre-commit が落ちる）"
   mkdir -p "$kit/08プロジェクト/2000-01-02-悪い箱"
   printf -- '---\ntitle: 悪い箱\nstate: 未着手\nowner: x\nask: \nlever: \nuntil: \nresume: \nnext: \nabsorb: x\ndue: \ntmp_ttl: \nupdated: 2000-01-02\n---\n# 悪い箱\n' > "$kit/08プロジェクト/2000-01-02-悪い箱/status.md"
