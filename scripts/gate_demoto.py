@@ -11,11 +11,13 @@
 使い方（本陣のルートか席の作業木で）:
   python3 scripts/gate_demoto.py <紙>...         数えて ❌ を並べる。0 件なら rc 0・1 件でも rc 1
   python3 scripts/gate_demoto.py --selftest     負制御（括弧の無い文を必ず落とし・在る文を必ず通す／6 つの門の負の検体を必ず落とす）rc 0/1
-  python3 scripts/gate_demoto.py --only mon6 <紙>   出す前の門 6 つだけ（--only demoto で出どころの門だけ・--only kakutei で確定ボタンの門だけ）。
+  python3 scripts/gate_demoto.py --only mon6 <紙>   出す前の門 6 つだけ（--only demoto で出どころの門だけ・--only kakutei で確定の合図の門だけ）。
                                                    既定は 3 つ全部を撃つ
   出す前の門 6 つ（M1〜M6・主君 2026-12-01 帳簿 79502）の中身はこのファイルの「出す前の門 6 つ」の節が正本
-  確定ボタンの門（K1）: 選択肢（radio／checkbox）を持つ答えの紙.html に、<button> と .doc('kakutei').set(…) の両方が無ければ ❌。
-    中身はこのファイルの「確定ボタンの門」の節が正本
+  確定の合図の門（K1）: 紙は送るボタンを書かない（確定して送るは器が紙の一番下に出し、器が answers/done を書く）。
+    選択肢（radio／checkbox）を持つ答えの紙.html が自前の押す物（<button>・role=button・押す形の <input>・JS で作る button）を
+    持てば ⚠️（器のボタンが出なくなる）。⚠️ は rc を変えない（ボタンの無い紙を ❌ にしない）。
+    中身はこのファイルの「確定の合図の門」の節が正本
   <紙> に撃てる物:
     08プロジェクト/<日付>-朝廷の答えの紙/一次資料/答えの紙.html   件ごとの what・rec・facts を数える
     00朝廷/<件>.md・08プロジェクト/<箱>/status.md               手番 が 主君 の紙だけ、本文 `## 決裁待ちの材料` を数える
@@ -345,7 +347,7 @@ def main(argv):
         only = argv[0].split("=", 1)[1] if "=" in argv[0] else (argv[1] if len(argv) > 1 else "")
         argv = argv[1:] if "=" in argv[0] else argv[2:]
         if only not in ("demoto", "mon6", "kakutei"):
-            print("--only は demoto（出どころの門）か mon6（出す前の門 6 つ）か kakutei（確定ボタンの門）")
+            print("--only は demoto（出どころの門）か mon6（出す前の門 6 つ）か kakutei（確定の合図の門）")
             return 2
     files = collect(argv)
     # 読めない紙を 0 件で通さない（12/1 穴）: 件の印が在るのに 1 件も読めない html は、どちらの門でも不合格
@@ -366,10 +368,11 @@ def main(argv):
                 print(f"❌ {os.path.relpath(f, HONJIN)} {iid}.{key}: {why}｜{s[:90]}")
         print(f"出どころの門: 数えた文 {total_seen}・出どころの無い文 {total_bad}")
     mon_bad = mon_main(files) if only in (None, "mon6") else 0
-    kk_bad = kakutei_main(files) if only in (None, "kakutei") else 0
+    if only in (None, "kakutei"):
+        kakutei_main(files)  # ⚠️ だけを出す＝rc には数えない
     if n_unread:
         print(f"読めない紙: {n_unread}")
-    return 1 if (total_bad or mon_bad or kk_bad or n_unread) else 0
+    return 1 if (total_bad or mon_bad or n_unread) else 0
 
 
 # ---------- 出す前の門 6 つ（主君 2026-12-01 答え 帳簿 79502・丞相孔明の本文「丞相孔明が足す型」3） ----------
@@ -620,47 +623,54 @@ def mon_selftest():
     return fail
 
 
-# ---------- 確定ボタンの門（K1） ----------
-# 選択肢（radio／checkbox）を持つ答えの紙.html は、紙の中に「確定して送る」ボタン（<button> か createElement('button')）と、
-# 押した時に答えの記録へ doc('kakutei') を書く式（.doc('kakutei').set(…)）の両方を持つ。どちらかが無ければ ❌。
-# 出所: 朝の便の紙が選択肢 20 問を持つのに送るボタン 0 で出た（箱 08プロジェクト/2026-12-17-棚-答えの紙に確定ボタンを必ず付ける/）。
-#   器（答えの紙の頁の側）にも「選択肢があれば確定して送るを出す」作りは在るが、選択肢を fieldset に入れない紙では出なかった。
-#   紙が自分でボタンを持てば器は自分のボタンを出さない（二重にならない）＝紙の側で必ず持たせ、ここで数える。
+# ---------- 確定の合図の門（K1） ----------
+# 紙は送るボタンを書かない。選択肢の在る紙には、器（答えの紙の頁の側）が一番下に「確定して送る」を出し、押されると器が
+# answers/done（choice:'sent'・note:'<答えた数>/<全部の数>'）を書いて持ち主の確定を知らせる。読む側は done か kakutei の
+# どちらかが在れば「ここまでを読んでよい」とする（kakutei は前の作りの紙が自前のボタンで書いた合図）。
+# 器は、紙が自前の押す物を持つと自分のボタンを出さない（二重にしない）＝紙が自前で持つと、器のボタンと知らせが消える。
+# ⇒ 選択肢の在る紙が自前の押す物を持てば ⚠️。ボタンの無い紙は ❌ にしない（器が出す）。⚠️ は rc を変えない。
+# 出所: 器の作りの正本は BlueLamp の答えの紙の器（紙の形の注意 sheetShapeWarnings ③「紙に送るボタンを書かない」）。
+#   前の作り（紙がボタンを持ち kakutei を書く・ボタンが無ければ ❌）は、器が確定を出すようになって逆向きになった。
 # 読むのは html の字面だけ（JS を走らせない）。選択肢を JS の文字列（`<input type="radio" …>`）で描く紙も拾う。md の紙は当てない。
-# ⚠️ 形で数える: ボタンが本当に kakutei を書くか（クリックの手が繋がっているか）は、出した紙を自分で開いて押して確かめる。
+# ⚠️ 形で数える: 器のボタンが本当に出るかは、出した紙を自分で開いて一番下を見て確かめる。
 KAKUTEI_CHOICE_RX = re.compile(r"""type\s*=\s*\\?["']?(?:radio|checkbox)\b|\.type\s*=\s*["'](?:radio|checkbox)["']""", re.I)
-KAKUTEI_WRITE_RX = re.compile(r"""\.doc\(\s*\\?["']kakutei\\?["']\s*\)\s*\.set\s*\(""")
-KAKUTEI_BUTTON_RX = re.compile(r"""<button\b|createElement\(\s*\\?["']button\\?["']\s*\)""", re.I)
+KAKUTEI_PRESS_RX = re.compile(
+    r"""<button\b"""
+    r"""|createElement\(\s*\\?["']button\\?["']\s*\)"""
+    r"""|role\s*=\s*\\?["']?button\b"""
+    r"""|<input\b[^>]*\btype\s*=\s*\\?["']?(?:submit|button|image|reset)\b"""
+    r"""|\.type\s*=\s*["'](?:submit|button|image|reset)["']""", re.I)
+KAKUTEI_SIGNAL_RX = re.compile(r"""\.doc\(\s*\\?["'](?:done|kakutei)\\?["']\s*\)\s*\.set\s*\(""")
 
 
 def kakutei_check(text):
-    """答えの紙の html の字 → None（通る）か 理由。選択肢の無い紙（読むだけ）は当てない。"""
-    if not KAKUTEI_CHOICE_RX.search(text):
+    """答えの紙の html の字 → None（通る）か ⚠️ の理由。選択肢の無い紙（読むだけ）・自前の押す物の無い紙は当てない。"""
+    if not KAKUTEI_CHOICE_RX.search(text) or not KAKUTEI_PRESS_RX.search(text):
         return None
-    lack = [name for name, rx in (("ボタン（<button>）", KAKUTEI_BUTTON_RX), ("doc('kakutei') を書く式", KAKUTEI_WRITE_RX))
-            if not rx.search(text)]
-    return ("選択肢が在るのに確定ボタンが無い（無い物: " + "・".join(lack) + "）") if lack else None
+    if KAKUTEI_SIGNAL_RX.search(text):
+        return "紙が自前の送るボタンを持つ（器の『確定して送る』と知らせが出なくなる）"
+    return "紙が自前の押す物を持ち、しかも押しても確定の合図（done／kakutei）を書かない（器のボタンも出ない＝確定が届かない）"
 
 
 def kakutei_main(files):
-    n_html = n_bad = 0
+    n_html = n_warn = 0
     for f in files:
         if not f.endswith(".html"):
             continue
         n_html += 1
         why = kakutei_check(open(f, encoding="utf-8").read())
         if why:
-            n_bad += 1
-            print(f"❌ {os.path.relpath(f, HONJIN)} 紙.K1: {why}＝紙の一番下に『確定して孔明に送る』の <button> を置き、"
-                  "押したら db.collection('answers').doc('kakutei').set({choice:'確定', at:…}) を書く")
-    print(f"確定ボタンの門: 当てた紙 {n_html}・ボタンの無い紙 {n_bad}")
-    return n_bad
+            n_warn += 1
+            print(f"⚠️ {os.path.relpath(f, HONJIN)} 紙.K1: {why}＝紙から送るボタン（<button>・押す形の input）を外す。"
+                  "確定して送るは器が紙の一番下に出し、器が answers/done を書く（sheet_publish の questions は done だけ）")
+    print(f"確定の合図の門: 当てた紙 {n_html}・自前の押す物を持つ紙 {n_warn}（⚠️＝rc は変えない）")
+    return n_warn
 
 
 def kakutei_selftest():
-    """負の検体（選択肢が在るのにボタンが無い・ボタンは在るが kakutei を書かない 等）が必ず落ち、正の検体が必ず通るか。
+    """ボタンの無い紙（器が出す）が必ず通り、自前の押す物を持つ紙が必ず ⚠️ に出るか。
 
-    負の検体の 1 本目は、朝の便が出した紙（ボタン無しで出た版）の描き方をそのまま縮めた形（中身の文は架空）。
+    1 本目は、朝の便が出した紙（ボタン無しで出た版）の描き方をそのまま縮めた形（中身の文は架空）＝今は通る正の検体。
     """
     # 朝の便の紙の形: 件を JSON で持ち、JS の文字列で radio を描き、押した瞬間に doc(件id).set する。送るボタンは無い
     morning_no_button = (
@@ -673,33 +683,49 @@ def kakutei_selftest():
         ' return h+"</div>"}).join("");\n'
         "async function save(id){const db=await getDb();await db.collection('answers').doc(id).set({choice:'A'})}\n"
         "</script>\n")
-    # 孔明が後から足した形: 紙の一番下に <button>、押すと doc('kakutei') を書く
-    kakutei_btn = ('<div class="q"><button id="kk">確定して孔明に送る</button><p id="kkst"></p></div>'
+    # 前の作りの形: 紙の一番下に <button>、押すと doc('kakutei') を書く
+    kakutei_btn = ('<div class="q"><button id="kk">確定して送る</button><p id="kkst"></p></div>'
                    "<script>document.getElementById('kk').addEventListener('click',async function(){const db=await getDb();"
                    "await db.collection('answers').doc('kakutei').set({choice:'確定',at:new Date().toISOString()})});</script>")
     with_button = morning_no_button.replace("</main>", kakutei_btn + "</main>")
     cases = [
-        ("落ちる", "朝の便の紙の形（選択肢 radio・送るボタン無し）", morning_no_button),
-        ("落ちる", "ボタンは在るが kakutei を書かない（doc('done')）",
-         morning_no_button.replace("</main>", kakutei_btn.replace("doc('kakutei')", "doc('done')") + "</main>")),
-        ("落ちる", "kakutei を書く式は在るがボタンが無い（押す物が無い）",
-         morning_no_button.replace("</script>\n<script>", "</script>\n<script>async function k(){const db=await getDb();"
-                                   "await db.collection('answers').doc('kakutei').set({choice:'確定'})}\n", 1)),
-        ("落ちる", "checkbox の紙でボタン無し", '<fieldset><label><input type="checkbox" name="q1" value="A">A</label></fieldset>'),
-        ("落ちる", "JS で radio を作る紙でボタン無し", "<script>const r=document.createElement('input');r.type='radio';</script>"),
-        ("通る", "朝の便の紙＋確定ボタン（孔明が足した形）", with_button),
-        ("通る", "ボタンを JS で作る形", morning_no_button.replace(
-            "</script>\n<script>", "</script>\n<script>const b=document.createElement('button');b.textContent='確定して孔明に送る';"
+        ("通る", "朝の便の紙の形（選択肢 radio・送るボタン無し＝器が出す）", morning_no_button),
+        ("通る", "checkbox の紙でボタン無し", '<fieldset><label><input type="checkbox" name="q1" value="A">A</label></fieldset>'),
+        ("通る", "JS で radio を作る紙でボタン無し", "<script>const r=document.createElement('input');r.type='radio';</script>"),
+        ("通る", "選択肢の無い読むだけの紙は当てない（ボタンが在っても）",
+         "<main><h1>読むだけ</h1><p>件の無い紙</p><button>開く</button></main>"),
+        ("通る", "ひとこと欄（text の input）は押す物と数えない",
+         morning_no_button.replace("</main>", '<input type="text" name="note"></main>')),
+        ("出る", "前の作りの紙＋自前の確定ボタン（kakutei を書く）", with_button),
+        ("出る", "自前のボタンが done を書く", morning_no_button.replace(
+            "</main>", kakutei_btn.replace("doc('kakutei')", "doc('done')") + "</main>")),
+        ("出る", "ボタンを JS で作る形", morning_no_button.replace(
+            "</script>\n<script>", "</script>\n<script>const b=document.createElement('button');b.textContent='確定して送る';"
             "b.onclick=async()=>{const db=await getDb();await db.collection('answers').doc(\"kakutei\").set({choice:'確定'})};"
             "document.body.appendChild(b);\n", 1)),
-        ("通る", "選択肢の無い読むだけの紙は当てない", "<main><h1>読むだけ</h1><p>件の無い紙</p></main>"),
+        ("出る", "<input type=\"submit\"> の送る物（合図を書かない）",
+         morning_no_button.replace("</main>", '<form><input type="submit" value="送る"></form></main>')),
+        ("出る", "role=button の押す物", morning_no_button.replace("</main>", '<div role="button" tabindex="0">送る</div></main>')),
     ]
     fail = 0
     for want, name, html in cases:
         why = kakutei_check(html)
-        ok = (why is not None) == (want == "落ちる")
+        ok = (why is not None) == (want == "出る")
         fail += 0 if ok else 1
-        print(f"{'✅' if ok else '❌'} {want} K1: {name}｜出た {why or '無し'}")
+        print(f"{'✅' if ok else '❌'} {want}（⚠️） K1: {name}｜出た {why or '無し'}")
+    # rc の負制御: ⚠️ の紙だけを main に渡しても rc 0（ボタンを持つ紙を ❌ にしない・⚠️ は rc を変えない）
+    import tempfile
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory() as tmp:
+        fp = os.path.join(tmp, "答えの紙.html")
+        open(fp, "w", encoding="utf-8").write(with_button)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--only", "kakutei", fp])
+        ok = rc == 0 and "⚠️" in buf.getvalue()
+        fail += 0 if ok else 1
+        print(f"{'✅' if ok else '❌'} 通る（rc 0） K1: 自前のボタンの紙を --only kakutei で撃つと ⚠️ を出して rc {rc}")
     return fail
 
 
@@ -771,7 +797,7 @@ def selftest():
             HONJIN, ROOT = keep
     print("--- 出す前の門 6 つ ---")
     fail += mon_selftest()
-    print("--- 確定ボタンの門 ---")
+    print("--- 確定の合図の門 ---")
     fail += kakutei_selftest()
     print(f"selftest: {'緑' if not fail else f'赤 {fail} 件'}")
     return 1 if fail else 0
