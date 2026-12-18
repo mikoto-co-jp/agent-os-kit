@@ -49,10 +49,19 @@
 「条件待ち」の節は 2026-09-18 に待ち受けの節（until）へ替えた。「廃止候補」の節は 2026-09-14 に型から外した。
 
 ROOT は環境変数 MIKOTO_OS_ROOT か、このファイルの 2 つ上（scripts/ の親）。
+
+会員の差し込み口: scripts/local/build_scope_progress_local.py が在れば読む（無ければ今と同じ出力・BUILD_SCOPE_PROGRESS_LOCAL で別の道に差し替え可）。
+  🔑 器のこのファイルを直さずに材料の読み方を足す口（scripts/local は会員の物＝取り込みで替えない・pre-commit の scripts/local/git-hooks と同じ型）。
+  差し替えてよい名前は表 LOCAL_HOOKS の 3 つだけ: read_material(body)（箱の本文の材料）・read_paper_material(body)（00朝廷 の紙の本文の材料）・
+  is_body_ask(opts)。読む前に kit（この生成器）を差し込むので、local から kit.cell 等を使える（差し替える前の器の版は kit.KIT_ORIGINAL[<名前>]）。
+  00朝廷 の紙の本文は local が read_paper_material を差し替えたときだけ読み、frontmatter が空の鍵だけ埋める（frontmatter に在る鍵が勝つ）。
+  ⛔ 落ちる物（黙って器の読み方に戻らない＝戻ると材料の行が静かに消える）: local が読めない（構文の誤り・例外）／表の名前が関数でない／
+  表に無い公開の関数を定義している（名前の打ち違い・表の外の関数を差し替えるつもりの物）。差し替えた名前は撃つたびに stderr へ 1 行出す。
 """
 import argparse
 import datetime as dt
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -250,6 +259,12 @@ def is_body_ask(opts):
     return not o or o.startswith("（体を動かす")
 
 
+def read_paper_material(body):
+    """00朝廷 の紙の本文から 問い／選択肢／推奨／決めないと を取る口。器の既定は読まない（{}＝紙は frontmatter だけ）。
+    会員の差し込み口（scripts/local）が差し替えたときだけ read_council が呼ぶ"""
+    return {}
+
+
 def read_desks():
     """定点の窓口（DESKS）の status.md を箱と同じ形で読む。裁定表の節の ask にだけ使う。紙が無ければ読み飛ばす"""
     rows = []
@@ -284,6 +299,12 @@ def read_council(projects):
         if not fm:
             sent_back.append((seat, base, "frontmatter が無い"))
             continue
+        if "read_paper_material" in LOCAL_USED:   # 会員の読み方だけ＝既定は今どおり frontmatter だけ
+            with open(p, encoding="utf-8") as f:
+                mt = read_paper_material(kiroku.body_of(f.read())) or {}
+            for k in ("問い", "選択肢", "推奨", "決めないと"):   # frontmatter に在る鍵が勝つ（本文は空の鍵だけ埋める）
+                if not fm.get(k) and mt.get(k):
+                    fm[k] = mt[k]
         rec, opts = fm.get("推奨", ""), fm.get("選択肢", "")
         if not rec:
             sent_back.append((seat, base, "推奨なし"))
@@ -1115,7 +1136,48 @@ def cmd_check(args):
     return rc
 
 
+# ---------- 会員の差し込み口（scripts/local・頭の docstring の「会員の差し込み口」） ----------
+
+LOCAL_HOOKS = ("read_material", "read_paper_material", "is_body_ask")
+LOCAL_FILE = os.environ.get("BUILD_SCOPE_PROGRESS_LOCAL") or os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "local", "build_scope_progress_local.py")
+KIT_ORIGINAL = {n: globals()[n] for n in LOCAL_HOOKS}   # 差し替える前の器の版（local が器の読み方に足すときに呼ぶ）
+
+
+def load_local(path=None):
+    """会員の読み方を読む。無ければ []（今と同じ）。在れば LOCAL_HOOKS のうち定義された名前をこのモジュールの関数と差し替え、その名前を返す。
+    ⛔ 読めない物は例外のまま落とす・表の名前が関数でない／表に無い公開の関数が在れば TypeError（黙って器の読み方に戻らない）"""
+    path = path or LOCAL_FILE
+    if not os.path.exists(path):
+        return []
+    name = "build_scope_progress_local"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    mod.kit = sys.modules[__name__]
+    spec.loader.exec_module(mod)
+    stray = sorted(n for n, v in vars(mod).items()
+                   if not n.startswith("_") and callable(v) and getattr(v, "__module__", None) == name and n not in LOCAL_HOOKS)
+    if stray:
+        raise TypeError(f"{path}: 表 LOCAL_HOOKS に無い公開の関数 {', '.join(stray)}（差し替えてよいのは {', '.join(LOCAL_HOOKS)} だけ・"
+                        "下ごしらえの関数は名前を _ で始める）")
+    got = []
+    for n in LOCAL_HOOKS:
+        if not hasattr(mod, n):
+            continue
+        f = getattr(mod, n)
+        if not callable(f):
+            raise TypeError(f"{path}: {n} が関数でない（{type(f).__name__}）")
+        globals()[n] = f
+        got.append(n)
+    return got
+
+
+LOCAL_USED = load_local()
+
+
 def main():
+    if LOCAL_USED:
+        print(f"🔌 会員の差し込み口 {LOCAL_FILE}: 差し替えた名前 {', '.join(LOCAL_USED)}", file=sys.stderr)
     ap = argparse.ArgumentParser()
     ap.add_argument("--schedules", help="時計の控えの代わりに読む 1 本（routine の routines.json か scheduler の schedules.json）")
     ap.add_argument("--monsters", help="monster の一覧 JSON（list_monsters の結果）。無ければ「（未取得）」")
