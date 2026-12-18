@@ -364,18 +364,31 @@ def read_untils(projects):
     return out
 
 
+def grave_status(p):
+    """09アーカイブ/案件/ の直下の 1 項 p の墓標の紙と名前。フォルダ＝<箱>/status.md・1 枚物＝<箱>.md そのもの（名前は .md を落とす）。
+    墓標でない物（.md でないファイル・status.md の無いフォルダ）は None（箱 n=6871＝会員の頼み・read_done と同じく 1 枚物も墓標）"""
+    if os.path.isdir(p):
+        sp, name = os.path.join(p, "status.md"), os.path.basename(p)
+    elif p.endswith(".md") and os.path.isfile(p):
+        sp, name = p, os.path.basename(p)[:-3]
+    else:
+        return None
+    return (sp, name) if os.path.isfile(sp) else None
+
+
 def read_resumes():
-    """09アーカイブ/案件/<箱>/status.md の resume（何を｜誰から｜どこで拾う）"""
+    """09アーカイブ/案件/ の墓標（<箱>/status.md と 1 枚物の <箱>.md）の resume（何を｜誰から｜どこで拾う）"""
     out = []
-    for d in sorted(glob.glob(os.path.join(GRAVES, "*"))):
-        sp = os.path.join(d, "status.md")
-        if not os.path.isdir(d) or not os.path.exists(sp):
+    for p in sorted(glob.glob(os.path.join(GRAVES, "*"))):
+        g = grave_status(p)
+        if g is None:
             continue
+        sp, name = g
         fm = kiroku.parse_frontmatter(open(sp, encoding="utf-8").read()) or {}
         if not cell(fm.get("resume")):
             continue
         what, who, where = split3(fm["resume"])
-        out.append({"name": os.path.basename(d), "what": what, "who": who, "where": where})
+        out.append({"name": name, "what": what, "who": who, "where": where})
     return out
 
 
