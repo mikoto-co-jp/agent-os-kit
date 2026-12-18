@@ -8,11 +8,16 @@
     読む前に kit（生成器）を差し込む＝local から kit.cell を使える・差し替える前の器の版は kit.KIT_ORIGINAL
   00朝廷 の紙: local が read_paper_material を差し替えたときだけ本文を読み、frontmatter が空の鍵だけ埋める（frontmatter に在る鍵が勝つ）
   ⛔ 落ちる（黙って器の読み方に戻らない）: 構文の誤り・読むときの例外・表の名前が関数でない・表に無い公開の関数（打ち違い）
+  runs_dirs（箱 n=6886＝会員の頼み）: local が runs_dirs(default) で 1 か所を返したら、Routine の節の実行の列は
+    その窓だけを読む＝本陣のルートの窓に置いた試しの 1 行が出ない（陽性対照: local が無ければ出る）
+    ⛔ 返りが中の OS・本陣の外を指したら ValueError・道の一覧でなければ TypeError（黙って既定へ戻らない）
 """
 import importlib.util
 import os
 import sys
+import json
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -164,6 +169,97 @@ class Local(unittest.TestCase):
             fresh(self.write("local/other.py", "def read_council(projects):\n    return [], [], []\n"))
         B = fresh(self.write("local/helper.py", "import re\nKEYS = ('推奨',)\ndef _h(x):\n    return x\n"))
         self.assertEqual(B.LOCAL_USED, [])
+
+
+class RunsDirs(unittest.TestCase):
+    """Routine の節の実行の列が、差し込み口の runs_dirs で決めた窓だけを読むか"""
+
+    def setUp(self):
+        self.old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.honjin = os.path.join(t, "本陣")
+        self.inner = os.path.join(self.honjin, "中のOS")
+        self.sd, self.rd = os.path.join(t, "sched"), os.path.join(t, "routine")
+        for d in (self.sd, self.rd):
+            os.makedirs(d)
+        sched = [{"id": "dddd0001", "label": "試しの便（probe-bin）", "cron": "0 6 * * *"}]
+        files = {
+            os.path.join(self.sd, "schedules.json"): json.dumps({"schedules": sched}, ensure_ascii=False),
+            os.path.join(self.sd, "fires.log"): json.dumps({"schedule_id": "dddd0001", "result": "spawned",
+                                                            "ts": "2026-01-10T06:00:00Z"}) + "\n",
+            os.path.join(self.rd, "routines.json"): json.dumps({"routines": []}),
+            os.path.join(self.rd, "runs.log"): "",
+            # 中の OS の窓（在る＝取得不能にならない）には別の便だけ・本陣のルートの窓に試しの 1 行
+            os.path.join(self.inner, "11一時ファイル", "便の実行-2026-01.tsv"): "2026-01-10T05:00:00Z\tother-bin\t成功\tr0\t\n",
+            os.path.join(self.honjin, "11一時ファイル", "便の実行-2026-01.tsv"): "2026-01-10T06:00:00Z\tprobe-bin\t成功\tr1\t\n",
+        }
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        if self.old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self.old_tz
+        time.tzset()
+
+    def local(self, text):
+        p = os.path.join(self.tmp.name, "local", "runs.py")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def ran(self, B):
+        B.ROOT, B.HONJIN = self.inner, self.honjin
+        B.RUNS_DIRS = [os.path.join(self.inner, "11一時ファイル"), os.path.join(self.honjin, "11一時ファイル")]
+        B.SCHED_DIR, B.ROUTINE_DIR, B.PROC_DIRS = self.sd, self.rd, []
+        rows, _src, found = B.read_routine(None, None)
+        self.assertTrue(found)
+        return [r["実行"] for r in rows if r["便"].startswith("試しの便")]
+
+    def test_no_local_reads_both(self):
+        """陽性対照: local が無ければ 2 か所を読む＝本陣のルートの窓の 1 行が実行の列に出る"""
+        B = fresh(os.path.join(self.tmp.name, "無い.py"))
+        self.assertIs(B.runs_dirs, B.KIT_ORIGINAL["runs_dirs"])
+        self.assertEqual(self.ran(B), ["01-10 06:00 成功"])
+
+    def test_local_one_dir_hides_honjin_root(self):
+        """local が中の OS の 1 か所だけを返す → 本陣のルートの窓の 1 行は出ない"""
+        B = fresh(self.local("def runs_dirs(default):\n    return default[:1]\n"))
+        self.assertEqual(B.LOCAL_USED, ["runs_dirs"])
+        self.assertEqual(self.ran(B), ["なし"])
+
+    def test_local_outside_raises(self):
+        """中の OS・本陣の外（他の会員・共有の場所）を指したら落ちる（黙って既定へ戻らない）"""
+        B = fresh(self.local("def runs_dirs(default):\n    return default + ['/tmp']\n"))
+        with self.assertRaises(ValueError):
+            self.ran(B)
+        B = fresh(self.local("import os\ndef runs_dirs(default):\n    return [os.path.join(default[0], '..', '..', '..')]\n"))
+        with self.assertRaises(ValueError):
+            self.ran(B)
+
+    def test_local_symlink_out_raises(self):
+        """置き場の中のリンクが外を指す道も落ちる（道の字面でなく realpath で比べる）"""
+        out = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, out)
+        os.symlink(out, os.path.join(self.inner, "外へのリンク"))
+        B = fresh(self.local("import os\ndef runs_dirs(default):\n    return [os.path.join(os.path.dirname(default[0]), '外へのリンク')]\n"))
+        with self.assertRaises(ValueError):
+            self.ran(B)
+
+    def test_local_bad_shape_raises(self):
+        """道の一覧でない返り（文字列 1 本・空・None）は落ちる"""
+        for ret in ("default[0]", "[]", "None"):
+            B = fresh(self.local(f"def runs_dirs(default):\n    return {ret}\n"))
+            with self.assertRaises(TypeError, msg=ret):
+                self.ran(B)
 
 
 if __name__ == "__main__":

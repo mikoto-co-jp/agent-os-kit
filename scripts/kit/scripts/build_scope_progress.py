@@ -30,7 +30,7 @@
                       ⚠️ Python から口は撃てる（scripts/mcplib.py・2026-09-20 実測）が、**帳簿に便ごとの実行を読む口が無い**。
                       全便が同じ席名 `scheduler` で書く決まりなので `run_last` は席単位でしか引けない（⇒ 便ごとに分けられない）。
                       ⇒ 便が run_end と同時に置く 11一時ファイル/便の実行-YYYY-MM.tsv を読む（--runs で差し替え可）。
-                      正本は帳簿・この tsv は窓（中の OS と本陣の 2 か所を読む）。tsv が無ければ全便「取得不能（tsv なし）」と出す（0 件とは書かない）
+                      正本は帳簿・この tsv は窓（既定は中の OS と本陣の 2 か所を読む・会員の差し込み口の runs_dirs で読む場所を決められる）。tsv が無ければ全便「取得不能（tsv なし）」と出す（0 件とは書かない）
   6. エージェント（席） 06エージェント資産/_索引-写し.md の箱ごとの体数 ＋ --monsters <json>（list_monsters の結果）
   7. 完了（30 日）    09アーカイブ/案件/*.md の墓標 ＋ フォルダのまま閉じた箱（status.md の state が 完了・吸収済・閉じた日は updated）
   8. 棚の差分         数だけ（08プロジェクト・00朝廷・一段目のみ。深い走査はしない）
@@ -52,8 +52,10 @@ ROOT は環境変数 MIKOTO_OS_ROOT か、このファイルの 2 つ上（scrip
 
 会員の差し込み口: scripts/local/build_scope_progress_local.py が在れば読む（無ければ今と同じ出力・BUILD_SCOPE_PROGRESS_LOCAL で別の道に差し替え可）。
   🔑 器のこのファイルを直さずに材料の読み方を足す口（scripts/local は会員の物＝取り込みで替えない・pre-commit の scripts/local/git-hooks と同じ型）。
-  差し替えてよい名前は表 LOCAL_HOOKS の 3 つだけ: read_material(body)（箱の本文の材料）・read_paper_material(body)（00朝廷 の紙の本文の材料）・
-  is_body_ask(opts)。読む前に kit（この生成器）を差し込むので、local から kit.cell 等を使える（差し替える前の器の版は kit.KIT_ORIGINAL[<名前>]）。
+  差し替えてよい名前は表 LOCAL_HOOKS の 4 つだけ: read_material(body)（箱の本文の材料）・read_paper_material(body)（00朝廷 の紙の本文の材料）・
+  is_body_ask(opts)・runs_dirs(default)（便の実行の窓を読む場所＝器の既定の一覧 RUNS_DIRS を受けて読む一覧を返す。例 `return default[:1]`＝中の OS の 1 か所だけ）。
+  runs_dirs の返りは道（文字列）の 1 つ以上の一覧で、どれも中の OS（ROOT）か本陣（HONJIN）の下に在ること（外を指したら ValueError・形が違えば TypeError）。--runs を渡せばそちらが勝つ。
+  読む前に kit（この生成器）を差し込むので、local から kit.cell 等を使える（差し替える前の器の版は kit.KIT_ORIGINAL[<名前>]）。
   00朝廷 の紙の本文は local が read_paper_material を差し替えたときだけ読み、frontmatter が空の鍵だけ埋める（frontmatter に在る鍵が勝つ）。
   ⛔ 落ちる物（黙って器の読み方に戻らない＝戻ると材料の行が静かに消える）: local が読めない（構文の誤り・例外）／表の名前が関数でない／
   表に無い公開の関数を定義している（名前の打ち違い・表の外の関数を差し替えるつもりの物）。差し替えた名前は撃つたびに stderr へ 1 行出す。
@@ -94,6 +96,26 @@ PROC_DIRS = [os.path.join(ROOT, "06エージェント資産", "_便"),
 RUNS = os.path.join(ROOT, "11一時ファイル")   # 便が run_end と同時に置く tsv（窓。正本は帳簿）
 # 本陣で起きた席は本陣の 11一時ファイル/ に書くことがある。両方を読む（同じ所なら 1 つ）
 RUNS_DIRS = list(dict.fromkeys([RUNS, os.path.join(HONJIN, "11一時ファイル")]))
+
+
+def runs_dirs(default):
+    """便の実行の窓を読む場所の一覧。器の既定は RUNS_DIRS をそのまま読む。会員の差し込み口が差し替えてよい（表 LOCAL_HOOKS）"""
+    return default
+
+
+def _checked_runs_dirs():
+    """runs_dirs の返りを確かめて返す。⛔ 黙って既定に戻らない＝形が違えば TypeError・中の OS と本陣の外を指したら ValueError"""
+    got = runs_dirs(list(RUNS_DIRS))
+    if not isinstance(got, (list, tuple)) or not got or not all(isinstance(d, str) and d for d in got):
+        raise TypeError(f"runs_dirs は読む場所の道（文字列）を 1 つ以上並べた一覧を返す（返り: {got!r}）")
+    homes = [os.path.realpath(h) for h in (ROOT, HONJIN)]
+    for d in got:
+        r = os.path.realpath(d)
+        if not any(r == h or r.startswith(h + os.sep) for h in homes):
+            raise ValueError(f"runs_dirs の {d} は中の OS（{ROOT}）と本陣（{HONJIN}）の外＝読まない")
+    return list(dict.fromkeys(got))
+
+
 # 時計の結果の語のうち「落ちた」だけ。done_self／done／done_idle／ok＝走り終えた、spawned＝起こした、
 # skipped_policy＝見張りが用無しと答えた周、skipped_running＝前の回がまだ走っている周＝どれも正常
 FAIL_RESULTS = ("error", "timeout")
@@ -514,7 +536,7 @@ def read_runs(runs_path):
     ⚠️ 正本は帳簿（記録 MCP kiroku）。帳簿に便ごとの実行を読む口が無いので、ここはその窓を読むだけ。
     """
     paths = ([runs_path] if runs_path else
-             [p for d in RUNS_DIRS for p in sorted(glob.glob(os.path.join(d, "便の実行-20??-??.tsv")))])
+             [p for d in _checked_runs_dirs() for p in sorted(glob.glob(os.path.join(d, "便の実行-20??-??.tsv")))])
     last, found = {}, False
     for p in paths:
         if not os.path.exists(p):
@@ -1060,7 +1082,7 @@ def build(args):
           "別の機体で回している便はここに出ない"]
     L += ["- **最終発火**＝時計が起こしたか（routine は `~/.claude/routine/runs.log`・scheduler は `~/.claude/scheduler/fires.log`）。**実行**＝その便が走り終わったと"
           "帳簿（記録 MCP `kiroku` の `run_start`／`run_end`）に残したか。**起こした ≠ 走り切った**ので 2 列ある",
-          "- 実行の出所は `11一時ファイル/便の実行-YYYY-MM.tsv`（便が `run_end` と同時に置く窓・中の OS と本陣の 2 か所を読む）。"
+          "- 実行の出所は `11一時ファイル/便の実行-YYYY-MM.tsv`（便が `run_end` と同時に置く窓・既定は中の OS と本陣の 2 か所・会員の差し込み口の runs_dirs で決められる）。"
           "**正本は帳簿**＝手が要った率は `stocktake` で数える。書き方は `.claude/rules/メモリシステム.md`「記録は、どこに書くか」",
           "- 実行の列は窓の便名を、手順書の名前・予約の名前・予約 id・label の括弧の頭と括弧の外の英語名・routine の name で引く（窓の便名は - _ . で切った語でも）。"
           "**なし（check だけ）**＝check が毎回「用無し」で席が 1 度も立っていない便、**なし（未発火）**＝時計がまだ 1 度も起こしていない便"
@@ -1138,7 +1160,7 @@ def cmd_check(args):
 
 # ---------- 会員の差し込み口（scripts/local・頭の docstring の「会員の差し込み口」） ----------
 
-LOCAL_HOOKS = ("read_material", "read_paper_material", "is_body_ask")
+LOCAL_HOOKS = ("read_material", "read_paper_material", "is_body_ask", "runs_dirs")
 LOCAL_FILE = os.environ.get("BUILD_SCOPE_PROGRESS_LOCAL") or os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "local", "build_scope_progress_local.py")
 KIT_ORIGINAL = {n: globals()[n] for n in LOCAL_HOOKS}   # 差し替える前の器の版（local が器の読み方に足すときに呼ぶ）

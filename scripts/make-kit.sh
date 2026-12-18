@@ -332,9 +332,9 @@ selftest() {
   # 🔁 再開の合図: 1 枚物の墓標（09アーカイブ/案件/<箱>.md）の resume も読む・名前は .md 無し・空の物と墓標でない物は出ない（箱 n=6871）
   python3 "$kit/scripts/test_build_scope_progress_resume.py" > "$t/resume.log" 2>&1 || { cat "$t/resume.log"; die "selftest: 再開の合図の試し（test_build_scope_progress_resume.py）が赤"; }
   echo "🔬 selftest: ✅ 再開の合図はフォルダと 1 枚物の墓標の resume を読み、空の物・墓標でない物は出さない"
-  # 🔌 会員の差し込み口（scripts/local/build_scope_progress_local.py）: 無ければ何も替えない・表の 3 つだけ差し替える・壊れた物は落ちる（箱 n=6875）
+  # 🔌 会員の差し込み口（scripts/local/build_scope_progress_local.py）: 無ければ何も替えない・表の 4 つだけ差し替える・壊れた物は落ちる（箱 n=6875）・runs_dirs で窓を 1 か所にでき、置き場の外を指せば落ちる（箱 n=6886）
   python3 "$kit/scripts/test_build_scope_progress_local.py" > "$t/local.log" 2>&1 || { cat "$t/local.log"; die "selftest: 会員の差し込み口の試し（test_build_scope_progress_local.py）が赤"; }
-  echo "🔬 selftest: ✅ 全体像の生成器は scripts/local の読み方を表の 3 つだけ差し替え、壊れた物・表に無い関数で落ちる（無ければ今のまま）"
+  echo "🔬 selftest: ✅ 全体像の生成器は scripts/local の読み方を表の 4 つだけ差し替え（runs_dirs で便の実行の窓を絞れ、置き場の外は落ちる）、壊れた物・表に無い関数で落ちる（無ければ今のまま）"
   # ⏰ 便の台帳の道具: 8 段（H＝cron のずれを --drift が出し、--fix-cron が cron の欄だけ直す・ずれ 0 と欄に改行の在る台帳は書かない・箱 n=6877）
   python3 "$kit/scripts/build_agent_aliases.py" --selftest > "$t/aliases.log" 2>&1 || { cat "$t/aliases.log"; die "selftest: 便の台帳の道具の試し（build_agent_aliases.py --selftest）が赤"; }
   echo "🔬 selftest: ✅ 便の台帳の道具は 8 段（cron のずれを数え、cron の欄だけを直す）"
