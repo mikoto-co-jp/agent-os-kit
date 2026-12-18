@@ -25,7 +25,8 @@
     python3 scripts/build_agent_aliases.py --write --schedules s.json  # 控えの代わりにこの JSON を読む
     python3 scripts/build_agent_aliases.py --no-refresh    # 台帳だけで箱を作り直す（控えを読まない・台帳は書かない）
     python3 scripts/build_agent_aliases.py --check         # 検査だけ（終了コード 0/1）。引数なしも同じ＝読むだけ
-    python3 scripts/build_agent_aliases.py --drift         # 台帳の 状態 と時計の控えのずれだけ数える（書かない・0/1/2）
+    python3 scripts/build_agent_aliases.py --drift         # 台帳の 状態・cron と時計の控えのずれだけ数える（書かない・0/1/2）
+    python3 scripts/build_agent_aliases.py --fix-cron      # 台帳の cron の欄だけを時計に合わせる（直す行の物理行だけ作り直す・ずれ 0 なら書かない・0/2）
     python3 scripts/build_agent_aliases.py --selftest      # 負制御（検査が落ちるか）
 
 🩸 2026-10-19: 引数なしで撃つと台帳を時計の控えで書き戻していた＝門のつもりで撃った席が、別の機体の予約 50 本を台帳に
@@ -145,6 +146,55 @@ def refresh_from_schedules(shelf: Path, sources: list):
     return added, gone
 
 
+def _norm_cron(c) -> str:
+    """空白の並びだけ揃えた cron（比べる形）。"""
+    return " ".join(str(c or "").split())
+
+
+def cron_drift(shelf: Path, sources: list):
+    """台帳と時計で cron が食い違う行 [(id, 便, 台帳の cron, 時計の cron)]（書かない・空白の並びだけ揃えて比べる）。
+    時計に居ない行は数えない（状態 のずれとして drift が数える）。⛔ cron のずれを数える口はここ 1 つ（--drift と --fix-cron が読む）。"""
+    clock = {str(s.get("id", ""))[:8]: str(s.get("cron", "")) for src in sources for s in read_clock(src)}
+    out = []
+    for r in read_ledger(shelf / BIN_LEDGER):
+        c = clock.get(r["id"])
+        if c is not None and _norm_cron(r.get("cron", "")) != _norm_cron(c):
+            out.append((r["id"], r.get("便", "?"), r.get("cron", ""), c))
+    return out
+
+
+def fix_cron(shelf: Path, sources: list):
+    """台帳の cron の欄だけを時計に合わせる（箱 n=6877）。直す行の物理行だけを作り直し、他の行は元のバイトのまま。
+    戻り (rc, 文)＝0 直した／0 ずれ 0（1 バイトも書かない）／2 書かない（欄の中に改行が在る・cron の列が無い）。
+    🔑 --write は時刻・行の足し外し・並びまで書き換える＝cron だけ直す手はこれ。"""
+    import io
+    led = shelf / BIN_LEDGER
+    fix = {i: c for i, _, _, c in cron_drift(shelf, sources)}
+    if not fix:
+        return 0, "✅ cron のずれ 0 件（台帳は書かない）"
+    raw = led.read_bytes()
+    text = raw.decode("utf-8")
+    lines = text.splitlines(keepends=True)
+    recs = list(csv.reader(io.StringIO(text)))
+    if len(recs) != len(lines) or any("\n" in v or "\r" in v for rec in recs for v in rec):
+        return 2, "❌ 書かない: 台帳の欄の中に改行が在る（物理行と行が 1 対 1 でない）＝--write か手で直す"
+    head = recs[0]
+    if "id" not in head or "cron" not in head:
+        return 2, "❌ 書かない: 台帳の頭に id か cron の列が無い"
+    ii, ci = head.index("id"), head.index("cron")
+    done = []
+    for n in range(1, len(lines)):
+        rec = recs[n]
+        if len(rec) > max(ii, ci) and rec[ii] in fix:
+            rec = list(rec); rec[ci] = fix[rec[ii]]
+            body = lines[n].rstrip("\r\n"); end = lines[n][len(body):]
+            buf = io.StringIO(); csv.writer(buf, lineterminator="").writerow(rec)
+            lines[n] = buf.getvalue() + end
+            done.append(rec[ii])
+    led.write_bytes("".join(lines).encode("utf-8"))
+    return 0, f"✅ cron を時計に合わせた {len(done)} 行: {'・'.join(done)}（他の行・他の欄は元のまま）"
+
+
 def drift(shelf: Path, sources: list):
     """台帳の 状態 と時計の控えのずれ（書かない）。🩸 巡回の便が一時停止のまま台帳だけ「稼働」と言い続けた＝書き戻しを撃たないと
     台帳は腐る。この口は毎朝の門で撃つ物。戻りはずれの行の list（空＝合っている）。"""
@@ -156,6 +206,8 @@ def drift(shelf: Path, sources: list):
         w = want.get(r["id"], "消えた")
         if r.get("状態", "") != w and not (w == "消えた" and r.get("状態", "") == "退役"):
             bad.append(f"❌ {r['id']} {r.get('便','?')}: 台帳は「{r.get('状態','')}」・時計は「{w}」")
+    for i, name, lc, cc in cron_drift(shelf, sources):
+        bad.append(f"❌ {i} {name}: 台帳の cron「{lc}」・時計の cron「{cc}」（直すなら --fix-cron＝cron の欄だけ書く）")
     return bad
 
 
@@ -262,12 +314,13 @@ def selftest():
         b = check(shelf)
         if not any("時刻が空" in x for x in b) or not any("頭に時刻が無い" in x for x in b):
             print("❌ selftest G: 稼働の便の時刻が空・頭が ____ の別名を数えなかった"); return 1
-        for e in (_selftest_readonly(tmp), _selftest_keep_human_time(tmp)):
+        for e in (_selftest_readonly(tmp), _selftest_keep_human_time(tmp), _selftest_fix_cron(tmp)):
             if e:
                 print(e); return 1
-        print("✅ selftest 7 段（A 健全で通る・B 迷子で落ちる・C 二重起動で落ちる・D 実体で落ちる・"
+        print("✅ selftest 8 段（A 健全で通る・B 迷子で落ちる・C 二重起動で落ちる・D 実体で落ちる・"
               "E 引数なしと --check は台帳を書かず --write だけが書く・F 人の書いた時刻が --write の後も残る・"
-              "G 時刻が空の稼働の便と ____ の別名を数える）")
+              "G 時刻が空の稼働の便と ____ の別名を数える・"
+              "H cron のずれた行だけを --drift が出し、--fix-cron が cron の欄だけを直し、ずれの無い台帳と欄に改行の在る台帳は書かない）")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -325,6 +378,37 @@ def _selftest_keep_human_time(tmp: Path):
     return None
 
 
+def _selftest_fix_cron(tmp: Path):
+    """H: cron のずれた 1 本だけを drift が出す（空白の並びだけ違う行・合っている行は出さない）→ fix_cron が cron の欄だけを直す
+    （他の行のバイトは同じ）→ drift 0 → ずれの無い台帳には 1 バイトも書かない → 欄の中に改行が在る台帳は書かない。戻りは失敗の文か None。"""
+    shelf = tmp / "H" / SHELF; shelf.mkdir(parents=True)
+    led = shelf / BIN_LEDGER
+    head = "id,cron,時刻,便,正本,agent,状態,備考\n"
+    keep1 = "aaaa0001,5  6 * * *,0605,朝の便,06エージェント資産/x.md,,稼働,人の備考\n"
+    keep3 = "aaaa0003,\"0,30 * * * *\",毎30分,見張り,,,稼働,\n"
+    led.write_bytes((head + keep1 + "aaaa0002,0 6 * * *,0600,夜の便,06エージェント資産/x.md,,稼働,\n" + keep3).encode("utf-8"))
+    clock = tmp / "clockH.json"
+    clock.write_text(json.dumps({"schedules": [{"id": "aaaa0001", "cron": "5 6 * * *"}, {"id": "aaaa0002", "cron": "15 7 * * *"},
+                                               {"id": "aaaa0003", "cron": "0,30 * * * *"}]}), encoding="utf-8")
+    b = drift(shelf, [clock])
+    if len(b) != 1 or "aaaa0002" not in b[0] or "15 7 * * *" not in b[0]:
+        return f"❌ selftest H: --drift が cron のずれた 1 本だけを出さない（{b}）"
+    rc, _ = fix_cron(shelf, [clock])
+    got = led.read_bytes().decode("utf-8")
+    if rc != 0 or got != head + keep1 + "aaaa0002,15 7 * * *,0600,夜の便,06エージェント資産/x.md,,稼働,\n" + keep3:
+        return f"❌ selftest H: --fix-cron が cron の欄だけを直さない（rc {rc}）"
+    if drift(shelf, [clock]):
+        return "❌ selftest H: --fix-cron の後も --drift が 0 にならない"
+    m = led.stat().st_mtime_ns
+    if fix_cron(shelf, [clock])[0] != 0 or led.stat().st_mtime_ns != m:
+        return "❌ selftest H: ずれの無い台帳に --fix-cron が書いた"
+    bad = (head + "aaaa0002,0 6 * * *,0600,夜の便,,,稼働,\"2 行の\n備考\"\n").encode("utf-8")
+    led.write_bytes(bad)
+    if fix_cron(shelf, [clock])[0] != 2 or led.read_bytes() != bad:
+        return "❌ selftest H: 欄の中に改行が在る台帳に --fix-cron が書いた"
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--schedules", help="時計の控えの代わりに読む JSON（schedules.json か routines.json。既定は自分で見つける）")
@@ -332,25 +416,32 @@ def main():
     ap.add_argument("--check", action="store_true", help="検査だけ（引数なしも同じ・何も書かない）")
     ap.add_argument("--write", action="store_true", help="時計の控えで台帳を書き戻し、箱を作り直す（台帳を書くのはこれだけ）")
     ap.add_argument("--selftest", action="store_true", help="負制御")
-    ap.add_argument("--drift", action="store_true", help="台帳の 状態 と時計の控えのずれだけ数える（書かない）")
+    ap.add_argument("--drift", action="store_true", help="台帳の 状態・cron と時計の控えのずれだけ数える（書かない）")
+    ap.add_argument("--fix-cron", action="store_true", help="台帳の cron の欄だけを時計に合わせる（直す行の物理行だけ・ずれ 0 なら書かない）")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     shelf = ROOT / SHELF
     if not shelf.is_dir():
         print(f"❌ 棚が無い: {shelf}"); return 2
-    if a.check or not (a.write or a.no_refresh or a.drift):
+    if a.check or not (a.write or a.no_refresh or a.drift or a.fix_cron):
         if a.schedules:
             print("⚠️ --schedules は --write と一緒のときだけ読む（今は検査だけ）")
         bad = check(shelf)
         print("\n".join(bad) if bad else "✅ 検査 0 件（迷子なし・二重起動なし・実体の居座りなし・稼働の便の時刻の空なし）")
         return 1 if bad else 0
-    if a.drift:
+    if a.drift or a.fix_cron:
         srcs = ([Path(a.schedules)] if Path(a.schedules).exists() else []) if a.schedules else clock_states()
         if not srcs:
             print("❌ 取得不能（時計の控えが無い）"); return 2
-        bad = drift(shelf, srcs)
-        print("\n".join(bad) if bad else f"✅ ずれ 0 件（台帳の 状態 が時計の控え {'・'.join(map(str, srcs))} と一致）")
+        try:
+            if a.fix_cron:
+                rc, msg = fix_cron(shelf, srcs)
+                print(msg); return rc
+            bad = drift(shelf, srcs)
+        except (ValueError, json.JSONDecodeError) as e:
+            print(f"❌ 取得不能（時計の控えが読めない: {'・'.join(map(str, srcs))}）: {e}"); return 2
+        print("\n".join(bad) if bad else f"✅ ずれ 0 件（台帳の 状態・cron が時計の控え {'・'.join(map(str, srcs))} と一致）")
         return 1 if bad else 0
     if not a.no_refresh:
         srcs = ([Path(a.schedules)] if Path(a.schedules).exists() else []) if a.schedules else clock_states()
