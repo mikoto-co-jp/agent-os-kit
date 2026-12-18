@@ -1,0 +1,16 @@
+#!/bin/sh
+# pre-commit（配線: git config core.hooksPath scripts/git-hooks）
+# 4 本を順に撃ち、続けて会員の門（scripts/local/git-hooks/*.sh）を撃つ。1 本でも落ちたら commit しない。強行は --no-verify
+#   秘密（鍵・接続文字列）／PII（口座・カード・個人番号）／死んだ参照（改訂される紙が指す実在しないパス）／箱（08プロジェクト/ の status.md が語彙表に合うか）
+D=$(dirname "$0"); FAIL=0
+for h in pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh; do sh "$D/$h" || FAIL=1; done
+# 会員の門の差し込み口: scripts/local/git-hooks/*.sh が在れば名前の順に撃つ（1 本でも落ちたら commit しない）。
+#   🔑 器のこのファイルを直さずに自分の門を足す口（scripts/local は会員の物＝取り込みで替えない）。無ければ今と同じ
+L="$D/../local/git-hooks"
+if [ -d "$L" ]; then
+  for h in "$L"/*.sh; do
+    [ -f "$h" ] || continue
+    sh "$h" || { echo "❌ 会員の門で落ちた: scripts/local/git-hooks/$(basename "$h")" >&2; FAIL=1; }
+  done
+fi
+exit $FAIL

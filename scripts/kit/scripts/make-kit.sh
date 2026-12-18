@@ -163,6 +163,9 @@ fi
 exit $FAIL
 SH
   chmod +x "$OUT"/scripts/git-hooks/* "$OUT"/scripts/*.sh "$OUT"/scripts/sms/*.sh; echo "  + scripts/git-hooks/pre-commit（書き下ろし）"
+  # 🔑 書き下ろした pre-commit を器の写し（scripts/kit/scripts/git-hooks/）にも置く＝取り込み（honjin.py update）の 3 方向の元になる。
+  #   🩸 2026-12-18（会員の報告）: 写しが無く、会員の pre-commit は直していなくても「元なし」＝器の直しが届かなかった
+  if [ -d "$OUT/scripts/kit/scripts/git-hooks" ]; then cp "$OUT/scripts/git-hooks/pre-commit" "$OUT/scripts/kit/scripts/git-hooks/pre-commit"; fi
   # 3) .gitignore
   cat > "$OUT/.gitignore" <<'GI'
 # 見せない物。ここに置いた物は git に載らない
@@ -407,6 +410,7 @@ selftest() {
   rm -rf "$kit/scripts/local"
   ( cd "$kit" && sh scripts/git-hooks/pre-commit > /dev/null 2>&1 ) || die "selftest: 会員の門を消した後（無い＝今と同じ）に pre-commit が落ちる"
   echo "🔬 selftest: ✅ 会員の門の差し込み口（無い＝今と同じ・rc 0 は通る・rc 1 は落ちてどの .sh かを出す）"
+  cmp -s "$kit/scripts/git-hooks/pre-commit" "$kit/scripts/kit/scripts/git-hooks/pre-commit" || die "selftest: 器の写しに書き下ろしの pre-commit が無いか違う（取り込みの 3 方向で元なしになる）"
   step "6 門の負制御 A（語彙外の state で pre-commit が落ちる）"
   mkdir -p "$kit/08プロジェクト/2000-01-02-悪い箱"
   printf -- '---\ntitle: 悪い箱\nstate: 未着手\nowner: x\nask: \nlever: \nuntil: \nresume: \nnext: \nabsorb: x\ndue: \ntmp_ttl: \nupdated: 2000-01-02\n---\n# 悪い箱\n' > "$kit/08プロジェクト/2000-01-02-悪い箱/status.md"
