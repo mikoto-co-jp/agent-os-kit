@@ -277,6 +277,11 @@ KOTAE_DROP_RX = re.compile(r"https?://\S+|~?/[^\s（）()・]+")
 KOTAE_MARK = "答え"
 # 答えの紙の無い主君の手番を箱の slug で結ぶとき数える焼き先（会員の頼み 2026-12-18・CTO の器と同じ）。在庫・手が要った の行も slug を名指すので絞る
 KOTAE_SLUG_MARKS = ("答え", "任せる")
+# slug で結ぶ答えの行は、手番の『何を』（2 欄目だけ）と 対象 が語を 1 つ以上共有するときだけ結ぶ（箱 n=6862・会員の頼み seq 192）。
+#   同じ箱に問いが 2 つ続くと、前の問いへの答えの行も slug を名指す＝語の重なりが無ければ別の問いの答えとして結ばない（主君の列に残す＝安全な側）。
+#   語＝漢字 2 字以上・カタカナ 2 字以上・英字 2 字以上・数字 2 字以上。除く語＝slug そのもの（対象から先に消す）・slug に含まれる語・止め語。
+KOTAE_WORD_RX = re.compile(r"[一-龥々〆]{2,}|[ァ-ヴー]{2,}|[A-Za-z]{2,}|[0-9]{2,}")
+KOTAE_STOP = frozenset({"主君", "帳簿", "トーク", "seq", "決める", "やる", "見る"})
 KOTAE_LIMIT = 50
 
 
@@ -308,13 +313,26 @@ def kotae_slug_names(target, slug):
     return bool(re.search(rf"(?<![0-9A-Za-z_-]){re.escape(slug)}(?=$|[\s）)」』、。,/｜|・])", target or ""))
 
 
-def kotae_slug_hits(rows, slug, updated):
-    """slug で結ぶ答えの行の id（純関数）: 焼き先が 答え／任せる・対象が slug を名指す・帳簿の日付が箱の updated 以後。
+def kotae_words(text, slug):
+    """語の集まり（純関数・箱 n=6862）: slug そのものを先に消し、slug に含まれる語と止め語を除く。英字は小文字に揃える。"""
+    drop = {w.lower() for w in KOTAE_WORD_RX.findall(slug or "")} | {w.lower() for w in KOTAE_STOP}
+    return {w.lower() for w in KOTAE_WORD_RX.findall((text or "").replace(slug or "\0", " "))} - drop
+
+
+def kotae_slug_hits(rows, slug, updated, what):
+    """slug で結ぶ答えの行（純関数）→ (結ぶ [(id, 対象, 重なった語)], 語が重ならず結ばない [id])。
+    結ぶのは 焼き先が 答え／任せる・対象が slug を名指す・帳簿の日付が箱の updated 以後・手番の『何を』と対象が語を 1 つ以上共有する行。
     updated が読めない箱は結ばない（古い答えで新しい問いを閉じない）。"""
     u = one_line(updated)
-    if not DATE_RE.match(u):
-        return []
-    return [i for i, mark, tgt, day in rows if mark in KOTAE_SLUG_MARKS and day >= u and kotae_slug_names(tgt, slug)]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", u):
+        return [], []
+    mine = kotae_words(what, slug)
+    hits, apart = [], []
+    for i, mark, tgt, day in rows:
+        if mark in KOTAE_SLUG_MARKS and day >= u and kotae_slug_names(tgt, slug):
+            both = sorted(mine & kotae_words(tgt, slug))
+            (hits.append((i, tgt, both)) if both else apart.append(i))
+    return hits, apart
 
 
 def kotae_parse(text):
@@ -551,7 +569,7 @@ def cmd_kotae(a):
             print("⛔ ここは本体の作業木（全席の作業場所）。--apply を撃たない。"
                   "`python3 scripts/honjin_wt.py open <自分の short_id>` で席の作業木を切り、その中の 08プロジェクト で撃つ", file=sys.stderr)
             return 2
-    plans, unsure, cache = [], [], {}
+    plans, unsure, cache, seen = [], [], {}, {}
     for box, sp in expand(a.paths):
         if sp is None or not os.path.isfile(sp):
             continue
@@ -575,11 +593,14 @@ def cmd_kotae(a):
             except OSError as e:
                 print(f"🚨 測れない（exit 2・1 字も書いていない）: {e}", file=sys.stderr)
                 return 2
-            hit = kotae_slug_hits(rows, slug, fm.get("updated"))
+            hit, apart = kotae_slug_hits(rows, slug, fm.get("updated"), teban_parts(fm.get("手番"))[1])
             if hit:
-                plans.append((name, sp, raw, sorted(set(hit), key=int)))
+                plans.append((name, sp, raw, sorted({i for i, _t, _w in hit}, key=int)))
+                seen[name] = ["id=%s「%s」（重なった語: %s）" % (i, one_line(t)[:40], "・".join(w)) for i, t, w in hit]
             elif total > len(rows):
                 unsure.append(f"{name}（slug・帳簿の返りが {len(rows)}/{total} 件で切れた）")
+            elif apart:
+                print(f"結べない: {name}（{keys}・slug を名指す 答え の行はあるが、今の問いと語が重ならない（id={'・'.join(apart)}））", file=sys.stderr)
             else:
                 print(f"結べない: {name}（{keys}・slug を名指す 答え／任せる の行も updated 以後に無い）", file=sys.stderr)
             continue
@@ -620,7 +641,8 @@ def cmd_kotae(a):
     wrote = 0
     for name, sp, raw, ids in plans:
         if not a.apply:
-            print(f"変える（見るだけ・--apply で書く）: {name}（手番を {KOTAE_CHIEF} へ・next の頭に 答え 帳簿 {'・'.join(ids)}）", file=sys.stderr)
+            print(f"変える（見るだけ・--apply で書く）: {name}（手番を {KOTAE_CHIEF} へ・next の頭に 答え 帳簿 {'・'.join(ids)}）"
+                  + ("".join("／" + x for x in seen.get(name, []))), file=sys.stderr)
             continue
         with open(sp, "rb") as f:
             if f.read() != raw:
@@ -629,7 +651,8 @@ def cmd_kotae(a):
         with open(sp, "w", encoding="utf-8") as f:
             f.write(kotae_rewrite(raw.decode("utf-8"), ids))
         wrote += 1
-        print(f"書いた: {name}（手番を {KOTAE_CHIEF} へ・next の頭に 答え 帳簿 {'・'.join(ids)}）", file=sys.stderr)
+        print(f"書いた: {name}（手番を {KOTAE_CHIEF} へ・next の頭に 答え 帳簿 {'・'.join(ids)}）"
+              + ("".join("／" + x for x in seen.get(name, []))), file=sys.stderr)
         print(os.path.abspath(sp))
     print(f"答え済みの手番 {len(plans)} 箱" + (f"（{wrote} 箱を書いた）" if a.apply else "（見るだけ）"), file=sys.stderr)
     return 0

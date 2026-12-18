@@ -7,6 +7,10 @@
    3. --check で「主君｜A か B を選ぶ｜🔬 …」（updated が ATAMA_SINCE 以後）→ 赤
    4. 「主君｜決める: A か B を選ぶ｜🔬 …」と「主君｜見る: 紙を読む｜🔬 …」→ 緑（全角の ： も・（判断）は 決める: の古い書き方）
    ＋ 帳簿の返りが切れて結べない → exit 2 で 1 字も変えない／updated が古い箱は頭が無くても赤にしない
+   （CTO 箱 n=6862・会員の頼み seq 192）手番の『何を』と 対象 が語を 1 つ以上共有するときだけ結ぶ:
+   5. 何を「ほかの人にも分かるかを聞いて一言」／対象「ボタンの名前「A」「B」（箱 S）」 → 変えない（結べない に id と理由）
+   6. 何を「決める: Bトーク seq 3180 の Q1 に押す」／対象「直し方（Bトーク seq 3180・箱 S）」 → 変える（頭 40 字と重なった語を出す）
+   7. 何を「決める: Bトーク seq 3200 に押す」／対象は 6 と同じ → 変えない（止め語 トーク・seq だけが重なる）
 🚨 本物の帳簿は引かない（KIROKU_KOTAE_STUB の偽の返り）・本物の棚は触らない（mktemp の一時リポと、その作業木）。検体に人の名前を入れない。
 """
 import json
@@ -44,13 +48,13 @@ def git(*a, cwd=None):
 
 
 class SlugKotae(unittest.TestCase):
-    def run_kotae(self, rows, total=None):
+    def run_kotae(self, rows, total=None, what="決める: 根を断つ場所を選ぶ"):
         t = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, t, True)
         repo = t / "honjin"
         d = repo / "08プロジェクト" / S
         d.mkdir(parents=True)
-        (d / "status.md").write_text(status("主君｜決める: 根をどこで断つか｜🔬 検体の実測"), encoding="utf-8")
+        (d / "status.md").write_text(status(f"主君｜{what}｜🔬 検体の実測"), encoding="utf-8")
         git("init", "-q", "-b", "main", str(repo))
         git("add", "08プロジェクト", cwd=repo)
         git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x", cwd=repo)
@@ -64,11 +68,11 @@ class SlugKotae(unittest.TestCase):
         return p, (wt / "08プロジェクト" / S / "status.md").read_text(encoding="utf-8")
 
     def test_1_answer_naming_slug_changes(self):
-        p, text = self.run_kotae([("900", DAY, f"根を断つ所（箱 {S}）", "答え")])
+        p, text = self.run_kotae([("900", DAY, f"断つ場所は門（箱 {S}）", "答え")])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(p.stdout.strip().endswith("status.md"), p.stderr)
         self.assertIn("手番: 孔明｜主君の答え id=900 をこの箱に落とす", text)
-        p, text = self.run_kotae([("901", DAY, f"08プロジェクト/{S} の続き", "任せる")])
+        p, text = self.run_kotae([("901", DAY, f"08プロジェクト/{S} の場所", "任せる")])
         self.assertIn("id=901", text, p.stderr)
 
     def test_2_non_matches_do_not_change(self):
@@ -96,7 +100,35 @@ class SlugKotae(unittest.TestCase):
             self.assertTrue(n(ok, S), ok)
         for ng in (f"{S}-2", f"{S}x", f"a{S}）", f"_{S}", f"-{S}"):
             self.assertFalse(n(ng, S), ng)
-        self.assertEqual(K.kotae_slug_hits([("1", DAY, f"（箱 {S}）", "答え")], S, ""), [])   # updated が読めない箱は結ばない
+        self.assertEqual(K.kotae_slug_hits([("1", "答え", f"場所（箱 {S}）", DAY)], S, "", "場所"), ([], []))   # updated が読めない箱は結ばない
+
+    # 対照 5〜7（会員の頼み seq 192）: 手番の『何を』と 対象 の語の重なり
+    def test_5_other_question_on_same_box_is_not_bound(self):
+        p, text = self.run_kotae([("930", DAY, f"ボタンの名前「A」「B」（箱 {S}）", "答え")], what="ほかの人にも分かるかを聞いて一言")
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        self.assertIn("slug を名指す 答え の行はあるが、今の問いと語が重ならない（id=930）", p.stderr)
+        self.assertIn("手番: 主君｜ほかの人にも", text)
+
+    def test_6_shared_word_binds_and_shows_head_and_words(self):
+        tgt = f"直し方（Bトーク seq 3180・箱 {S}）"
+        p, text = self.run_kotae([("931", DAY, tgt, "答え")], what="決める: Bトーク seq 3180 の Q1 に押す")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout.strip().endswith("status.md"), p.stderr)
+        self.assertIn(f"／id=931「{tgt[:40]}」（重なった語: 3180）", p.stderr)
+        self.assertNotIn("手番: 主君｜", text)
+
+    def test_7_only_stop_words_shared_is_not_bound(self):
+        p, text = self.run_kotae([("932", DAY, f"直し方（Bトーク seq 3180・箱 {S}）", "答え")], what="決める: Bトーク seq 3200 に押す")
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        self.assertIn("今の問いと語が重ならない（id=932）", p.stderr)
+        self.assertIn("手番: 主君｜決める: Bトーク seq 3200", text)
+
+    def test_words_pure(self):
+        w = K.kotae_words
+        self.assertEqual(w("決める: Bトーク seq 3180 の Q1 に押す", S), {"3180"})        # トーク・seq は止め語・Q1 と 押 は 1 字
+        self.assertEqual(w(f"直し方（Bトーク seq 3180・箱 {S}）", S), {"3180"})          # slug は先に消す
+        self.assertEqual(w("2026-12-18 に 根 を 調べる", S), set())                      # slug に含まれる語は除く
+        self.assertEqual(w("主君 帳簿 SEQ トーク 一言 ボタン Ab 12", "x"), {"一言", "ボタン", "ab", "12"})
 
 
 class AtamaGate(unittest.TestCase):
