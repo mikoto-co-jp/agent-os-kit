@@ -857,7 +857,10 @@ def selftest():
         assert open(os.path.join(n6, "scripts/build_agent_aliases.py")).read() == "# 器 v1\n# 会員が足した 1 行\n", "会員が直した道具を上書きした"
         st6 = sorted(d for d in os.listdir(os.path.join(n6, STATE_DIR)) if d.startswith("本陣への移し替え-"))[-1]
         c6 = json.load(open(os.path.join(n6, STATE_DIR, st6, "控え.json"), encoding="utf-8"))
-        assert c6["kept"] == ["scripts/build_agent_aliases.py", "scripts/sms/read_code.sh"], f"替えなかった道具の控えが違う: {c6['kept']}"
+        # scripts/git-hooks/pre-commit: 切り出した器は写しに書き下ろしの pre-commit を持つ（箱 n=6855）＝検体の棚の手書きの門は元のどれとも違う＝替えない。
+        #   器の正本（中の OS の scripts/kit/）は書き下ろす前なので持たない＝数えない
+        hook6 = ["scripts/git-hooks/pre-commit"] if os.path.exists(os.path.join(kit_dir(), "scripts", "git-hooks", "pre-commit")) else []
+        assert c6["kept"] == sorted(["scripts/build_agent_aliases.py", "scripts/sms/read_code.sh"] + hook6), f"替えなかった道具の控えが違う: {c6['kept']}"
         for r in c6["kept"]:
             assert os.path.getsize(os.path.join(n6, STATE_DIR, st6, "器と違う道具", r + ".diff")) > 0, f"差分が無い: {r}"
         assert open(os.path.join(n6, "scripts/sms/read_code.sh")).read().startswith("# 会員が Android"), "器の写しが無い道具を move が替えた"
