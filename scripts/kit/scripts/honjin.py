@@ -25,6 +25,11 @@ usage:
   python3 honjin.py update <本陣> <新しい器> --apply-tools    道具（scripts/ のうち器に在る物）を入れ替える。move と同じ見分けで、会員が直した道具と
                                                   器の写しが無い道具は替えず、新しい器との差分を 器の更新-<日時>/器と違う道具/ に置く
   python3 honjin.py update <本陣> <差分の dir> --apply-rules  持ち主の OK の後に、混ぜた紙（規矩・メモリシステム・地図・箱の README）を当てる
+  python3 honjin.py refresh <本陣> [<取得元>]      新しい器を取ってきて置き直す（器が新しくなったら撃つ口・箱 n=7000）。<取得元> は器を最初に取った所
+                                                  （省けば環境変数 HONJIN_KIT_REMOTE。git の取得元か、make-kit.sh で切り出した dir）。
+                                                  中の OS の 11一時ファイル/器の取得-<日時>/ に取り、**新しい器の honjin.py** で update → --apply-tools を撃つ
+                                                  ＝道具と器の写し（scripts/kit/）が新しい版になる（会員が直した道具・別名は替えない＝見分けは update と同じ 1 つ）。
+                                                  紙（規則・地図）は当てない＝最後に出す --apply-rules の 1 行を持ち主の OK の後に撃つ。保存は道を全部書いて中の OS へ
   python3 honjin.py kaiden <本陣>                  皆伝の機体にだけ: 席ごとの作業場所の道具（器の写しの scripts/皆伝/honjin_wt.py）を中の OS の scripts/ に置く
   python3 honjin.py selftest                       一時 dir で lift・move・rollback・ledger・update を撃つ（負制御こみ）。exit 0＝合格
 
@@ -717,6 +722,52 @@ def apply_rules(hj, out):
     return 0
 
 
+# ---------------------------------------------------------------- refresh（新しい器を取ってきて置き直す）
+
+
+def refresh(hj, src=None):
+    """新しい器を取り、その器の honjin.py で update → --apply-tools を撃つ（箱 n=7000）。
+    🩸 会員の報告（2026-11-21〜12-14 に 13 回）: 本文が撃てと言う道具（gate_demoto.py）が本陣に無かった。器は公開されていたが、
+       本陣で器を取り込み直す口が無く（update は「切り出した直後の dir」を渡されて初めて撃てる）、器の写し scripts/kit/ も古いままだった。
+    ⇒ 取る所から置き直すまでを 1 本にする。見分け（会員が直した道具を替えない）は update・--apply-tools の 1 つのまま＝ここで判定を持たない"""
+    hj = os.path.realpath(hj); osdir = inner_of(hj)
+    src = src or os.environ.get("HONJIN_KIT_REMOTE")
+    if not src:                                           # 取得元は器に書かない（固有の名＝配布の門が止める）。セカンドブレイン設置の本文が持つ
+        raise Stop("器の取得元が要る: `refresh <本陣> <取得元>` か環境変数 HONJIN_KIT_REMOTE（器を最初に取った所＝セカンドブレイン設置の本文に在る）")
+    dst = os.path.join(osdir, STATE_DIR, f"器の取得-{NOW}")
+    if os.path.lexists(dst):
+        raise Stop(f"{dst} が既に在る（同じ秒に 2 回撃った）。一呼吸おいて撃ち直す")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.isdir(src) and not is_repo(src):
+        shutil.copytree(src, dst, symlinks=True)              # make-kit.sh で切り出した dir（git でない）
+    else:
+        p = subprocess.run(["git", "clone", "-q", "--depth", "1", src, dst], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise Stop(f"器を取れない（{src}）: {(p.stderr or '').strip()[:300]}。網か取得元を確かめて撃ち直す（何も変えていない）")
+    new_hj = os.path.join(dst, "scripts", "honjin.py")
+    if not (os.path.isfile(os.path.join(dst, "scripts", "make-kit.sh")) and os.path.isfile(new_hj)):
+        raise Stop(f"{src} は器ではない（scripts/make-kit.sh と scripts/honjin.py が無い）。何も変えていない（取った物は {dst}）")
+    ver = git(dst, "rev-parse", "--short", "HEAD", check=False).stdout.strip() if is_repo(dst) else "（git でない）"
+    say(f"== refresh: 器を取った（{src} @ {ver}）→ {os.path.relpath(dst, hj)}")
+    up = subprocess.run([sys.executable, new_hj, "update", hj, dst], capture_output=True, text=True)
+    say(up.stdout.rstrip())
+    if up.returncode != 0:
+        say(up.stderr.rstrip()); raise Stop(f"update が落ちた（rc={up.returncode}）。何も変えていない")
+    if "== 判定: 更新なし" in up.stdout:
+        say("✅ refresh: 器は最新（道具も紙も中身の違い 0）。何も変えていない"); return 0
+    ud = sorted(d for d in os.listdir(os.path.join(osdir, STATE_DIR)) if d.startswith("器の更新-"))[-1]
+    # ↑ update が置いた差分の置き場（--apply-tools も同じ名の置き場を作ることがある＝先に控える）
+    ap = subprocess.run([sys.executable, new_hj, "update", hj, dst, "--apply-tools"], capture_output=True, text=True)
+    say(ap.stdout.rstrip())
+    if ap.returncode != 0:
+        say(ap.stderr.rstrip()); raise Stop(f"--apply-tools が落ちた（rc={ap.returncode}）")
+    say(f"== 次の手: 紙は当てていない。差分 {os.path.relpath(os.path.join(osdir, STATE_DIR, ud), hj)}/差分.md を持ち主と見て、OK なら\n"
+        f"   python3 scripts/honjin.py update {hj} {os.path.join(osdir, STATE_DIR, ud)} --apply-rules\n"
+        f"   ⚠️ この差分の置き場を消さない: 道具を替えた後は器の写し（3 方向の元）も新しい版＝update を撃ち直しても紙の差分は出ない\n"
+        f"   道具の保存は中の OS で道を全部書く（git -C {osdir} status --short -- scripts で替わった道を見る）")
+    return 0
+
+
 # ---------------------------------------------------------------- kaiden（席ごとの作業場所）
 def kaiden(hj):
     hj = os.path.realpath(hj); osdir = inner_of(hj)
@@ -1021,6 +1072,8 @@ def main(a):
                 return apply_rules(a[1], a[2])
             if len(a) == 3:
                 return update(a[1], a[2])
+        if a[:1] == ["refresh"] and len(a) in (2, 3):
+            return refresh(a[1], a[2] if len(a) == 3 else None)
         if a[:1] == ["kaiden"] and len(a) == 2:
             return kaiden(a[1])
         if a == ["selftest"]:

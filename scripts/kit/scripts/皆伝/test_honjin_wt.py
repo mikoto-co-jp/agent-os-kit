@@ -10,6 +10,8 @@
       直後に紙が消える）では止まる。既に在る木は印が在れば席の未 commit を止めない（陰性対照）・印が無く紙が欠けていれば止まる
    ④ 畳む口 close --only-missing: 手元に在る物が全部 HEAD と同じ中身のときだけ畳む。本物の変更・HEAD に無い紙・送っていない
       commit が 1 つでも在れば畳まない（陰性対照）。kill の形（index 無し・全件 `D `・残りは `??`）も畳める
+   ⑤ 一時ファイルの門（箱 n=7000・会員の報告）: close は、作業木の 一時ファイル の置き場（中の OS の 11一時ファイル/・箱の 一時ファイル/）に
+      紙が 1 本でも残れば rc 2 で畳まない（git の外＝status に出ず、worktree remove が中身ごと消す）。空の置き場（と .DS_Store だけ）は畳む（陰性対照）
 🚨 本物の本陣・中の OS には触らない: 毎回、使い捨ての本陣の形（入れ子 2 本＋bare 2 本）を一時ディレクトリに作る。
 """
 import os
@@ -283,6 +285,40 @@ class Shelf(unittest.TestCase):
         self.break_wi()
         self.assert_kept(self.wt_cmd(self.w, "close", "--only-missing", check=False))
 
+
+    # ---------- ⑤ 一時ファイルの門 ----------
+    def assert_tmp_kept(self, p, *left):
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("一時ファイル", p.stderr)
+        for f in left:
+            self.assertIn(os.path.relpath(f, self.w), p.stderr)              # 残る紙の道を出す
+            self.assertTrue(os.path.isfile(f), f)                            # 紙は消えていない
+        self.assertTrue(os.path.isdir(self.wi) and os.path.isdir(self.w))
+
+    def test_close_keeps_tmp_in_inner_os(self):
+        """陽性対照: 中の OS の 11一時ファイル/ に紙が 1 本 → rc 2 で畳まない（素の close）"""
+        f = os.path.join(self.wi, "11一時ファイル", "途中.txt")
+        write(f, "途中\n")
+        self.assertEqual(git(self.wi, "status", "--porcelain").stdout, "")  # git の外＝今までの門は見えない
+        self.assert_tmp_kept(self.wt_cmd(self.w, "close", check=False), f)
+
+    def test_close_keeps_tmp_in_box(self):
+        """陽性対照: 箱の 一時ファイル/（深い所）に紙が 1 本 → rc 2。--only-missing でも同じ"""
+        write(os.path.join(self.w, ".gitignore"), "検体OS/\n**/一時ファイル/\n")
+        git(self.w, "commit", "-qm", "gi", "--no-verify", "--", ".gitignore")
+        self.wt_cmd(self.w, "push", "-m", "gi", "--", ".gitignore")
+        f = os.path.join(self.w, "08プロジェクト", "2000-01-01-箱A", "一時ファイル", "写し", "a.png")
+        write(f, "png\n")
+        self.assert_tmp_kept(self.wt_cmd(self.w, "close", check=False), f)
+        self.assert_tmp_kept(self.wt_cmd(self.w, "close", "--only-missing", check=False), f)
+
+    def test_close_folds_with_empty_tmp(self):
+        """陰性対照: 置き場が空（.DS_Store だけ）なら今どおり畳む"""
+        os.makedirs(os.path.join(self.wi, "11一時ファイル", "空の箱"))
+        write(os.path.join(self.wi, "11一時ファイル", ".DS_Store"), "x")
+        p = self.wt_cmd(self.w, "close")
+        self.assertIn("畳んだ", p.stdout)
+        self.assertFalse(os.path.exists(self.w))
 
 if __name__ == "__main__":
     unittest.main()

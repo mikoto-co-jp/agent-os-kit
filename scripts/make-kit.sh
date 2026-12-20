@@ -545,6 +545,19 @@ selftest() {
     echo "🚨 selftest: 衝突の印が残るのに apply-rules が当てた（門が死んでいる）"; rm -rf "$t"; exit 3
   fi
   grep -q '会員が直した見出し' "$hj/.claude/rules/規矩.md" || die "selftest: 衝突で止まったはずなのに会員の紙が書き換わった"
+  # refresh（箱 n=7000）: 器が新しくなったら取ってきて置き直す口。本陣に無い道具（古い器で建った本陣の形）が入り、器の写しも新しい版になる
+  local gd=scripts/gate_demoto.py
+  mv "$os1/$gd" "$t/gd-会員" && mv "$os1/scripts/kit/$gd" "$t/gd-写し" || die "selftest: 検体の道具を退けられない"
+  if python3 "$os1/scripts/honjin.py" refresh "$hj" > /dev/null 2>&1; then
+    echo "🚨 selftest: 取得元を渡さない refresh が通った"; rm -rf "$t"; exit 3
+  fi
+  if python3 "$os1/scripts/honjin.py" refresh "$hj" "$t/悪い箱" > /dev/null 2>&1 || [ -e "$os1/$gd" ]; then
+    echo "🚨 selftest: 器でない取得元で refresh が通った（か道具を置いた）"; rm -rf "$t"; exit 3
+  fi
+  sleep 1                                               # 取得の置き場の名前は秒で分ける
+  python3 "$os1/scripts/honjin.py" refresh "$hj" "$nk" > "$t/rf.log" 2>&1 || { cat "$t/rf.log"; die "selftest: refresh が落ちた"; }
+  { cmp -s "$os1/$gd" "$nk/$gd" && cmp -s "$os1/scripts/kit/$gd" "$nk/scripts/kit/$gd"; } || { cat "$t/rf.log"; die "selftest: refresh の後に本陣の道具か器の写しが新しい器と違う"; }
+  grep -q -- '--apply-rules' "$t/rf.log" || die "selftest: refresh が紙を当てる次の手（--apply-rules）を出さない"
   step "11 皆伝の道具（席ごとの作業場所: kaiden でだけ置く・外への写しが無いと撃たない・git の版の下限・open → push → close）"
   # 🔑 皆伝の道具は git merge-tree --write-tree（git 2.38 以上）を使う。macOS に元から在る Apple git 2.39 で足りる。それより古ければ先に測って言って止まる
   local gv; gv=$(git --version 2>/dev/null | sed -n 's/^git version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
@@ -575,11 +588,16 @@ selftest() {
     ( cd "$w" && python3 scripts/honjin_wt.py push -m 検体 -- 検体OS/01商品資産/検体.md 08プロジェクト/2000-01-03-席の作業木/status.md > /dev/null ) || exit 1
     git -C "$hj.git" show main:08プロジェクト/2000-01-03-席の作業木/status.md > /dev/null || exit 1
     git -C "$os1.git" show main:01商品資産/検体.md > /dev/null || exit 1
+    # 一時ファイルの門（箱 n=7000）: 置き場に紙が残れば close は rc 2 で畳まず紙も残す（負制御）→ 紙を退けると畳む
+    mkdir -p "$w/検体OS/11一時ファイル" && printf '途中\n' > "$w/検体OS/11一時ファイル/途中.txt"
+    ( cd "$w" && python3 scripts/honjin_wt.py close > /dev/null 2>&1 ); rc=$?
+    { [ "$rc" = 2 ] && [ -f "$w/検体OS/11一時ファイル/途中.txt" ]; } || { echo "🚨 一時ファイルに紙が在るのに close が rc ${rc} で畳んだ"; exit 3; }
+    mv "$w/検体OS/11一時ファイル/途中.txt" "$t/途中.txt" || exit 1
     ( cd "$w" && python3 scripts/honjin_wt.py close > /dev/null ) || exit 1
     [ ! -e "$w" ] || exit 1
   ) > "$t/wt.log" 2>&1 || { cat "$t/wt.log"; die "selftest: 席ごとの作業場所（open → push → close）が通らない"; }
   rm -rf "$t"
-  echo "✅ selftest: 切り出し・fill・生成器（routine だけの機体と皆伝の機体こみ）・時計の門・kiroku・正の対照・秘密の門の双子（差 0 行・両方の --selftest）・負制御 A/B/C/D/E（番号・README）・本陣の形（lift・一番上からの fill で入れ子が変わらない・2 か所の門・負制御）・器の更新（3 方向・衝突の負制御）・皆伝の道具（置き方・外への写しと git の版の負制御・open/push/close）・ページの面の門が全部通った"
+  echo "✅ selftest: 切り出し・fill・生成器（routine だけの機体と皆伝の機体こみ）・時計の門・kiroku・正の対照・秘密の門の双子（差 0 行・両方の --selftest）・負制御 A/B/C/D/E（番号・README）・本陣の形（lift・一番上からの fill で入れ子が変わらない・2 か所の門・負制御）・器の更新（3 方向・衝突の負制御・refresh の取得と置き直し）・皆伝の道具（置き方・外への写しと git の版の負制御・open/push/close・一時ファイルの門）・ページの面の門が全部通った"
   exit 0
 }
 

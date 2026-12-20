@@ -516,6 +516,31 @@ def _only_missing(top, label, skip=None):
     return total, len(on_disk), total - len(on_disk)
 
 
+TMP_DIRS = ("一時ファイル", "11一時ファイル")   # 途中物の置き場（メモリシステム「一時ファイル の規則」）＝git の外
+
+
+def _tmp_left(top, skip=None):
+    """作業木の 一時ファイル の置き場に残る紙（.DS_Store・__pycache__ は数えない）。
+    🩸 会員の報告（箱 n=7000）: 置き場は .gitignore で外れる＝status にも push の確かめにも出ず、`git worktree remove` が中身ごと消す（5 回）"""
+    left = []
+    for d, dirs, files in os.walk(top):
+        rel_d = os.path.relpath(d, top)
+        dirs[:] = [x for x in dirs if x != ".git" and not os.path.islink(os.path.join(d, x))
+                   and not (rel_d == "." and skip and x == skip)]
+        if any(p in TMP_DIRS for p in rel_d.split(os.sep)):
+            left += [os.path.join(d, f) for f in files if f not in ("__pycache__", ".DS_Store")]
+    return sorted(left)
+
+
+def _assert_no_tmp(top, inner_top, inner):
+    left = _tmp_left(inner_top) + _tmp_left(top, skip=inner)
+    if left:
+        shown = "\n".join(f"   - {os.path.relpath(f, top)}" for f in left[:20])
+        more = f"\n   （ほか {len(left) - 20} 本）" if len(left) > 20 else ""
+        raise Stop(2, f"⛔ 畳まない: 作業木の 一時ファイル に紙が {len(left)} 本残る（git の外＝畳むと中身ごと消える）。何も消していない。\n"
+                      f"   要る物は 一時ファイル の外（一次資料/ など）へ移して保存し、要らない物は 1 本ずつ消してから撃ち直す\n{shown}{more}")
+
+
 def _drop_marks(*tops):
     """畳む直前に「出し切った」印を外す（畳む途中で落ちた木を次の open が拾えるように）"""
     for t in tops:
@@ -527,6 +552,7 @@ def _drop_marks(*tops):
 def cmd_close(cwd, only_missing=False):
     top, inner_top = own_pair(cwd)
     root = honjin_root()
+    _assert_no_tmp(top, inner_top, INNER)          # 一時ファイルの門（素の close も --only-missing も）
     if only_missing:
         _only_missing(inner_top, "中の OS")
         _only_missing(top, "本陣", skip=INNER)
