@@ -461,6 +461,16 @@ def _assert_clean_pushed(top, label):
         raise Stop(1, f"⛔ 畳まない: {label} に {REMOTE}/{BRANCH} に無い commit が {ahead} 本在る → 先に `push` する")
 
 
+def _head_tree(top):
+    tree = {}
+    for e in git("ls-tree", "-r", "-z", "HEAD", cwd=top).stdout.split("\0"):
+        if e:
+            meta, path = e.split("\t", 1)
+            mode, _, sha = meta.split(" ")
+            tree[path] = (mode, sha)
+    return tree
+
+
 def _only_missing(top, label, skip=None):
     """手元に在る物が全部 HEAD と同じ中身か（＝畳んでも何も失わないか）を数える。違えば Stop(1)。
     → (HEAD の追跡の本数, 手元に在る本数, 手元に無い本数)"""
@@ -472,12 +482,7 @@ def _only_missing(top, label, skip=None):
     kinds = staged[0::2]
     if any(k != "D" for k in kinds):
         why.append(f"index に削除でない差が {sum(k != 'D' for k in kinds)} 本在る（積んだ変更）")
-    tree = {}
-    for e in git("ls-tree", "-r", "-z", "HEAD", cwd=top).stdout.split("\0"):
-        if e:
-            meta, path = e.split("\t", 1)
-            mode, _, sha = meta.split(" ")
-            tree[path] = (mode, sha)
+    tree = _head_tree(top)
     on_disk, extra = [], []
     for d, dirs, files in os.walk(top):
         rel_d = os.path.relpath(d, top)
@@ -516,20 +521,45 @@ def _only_missing(top, label, skip=None):
     return total, len(on_disk), total - len(on_disk)
 
 
-TMP_DIRS = ("一時ファイル", "11一時ファイル")   # 途中物の置き場（メモリシステム「一時ファイル の規則」）＝git の外
+TMP_DIRS = ("一時ファイル", "11一時ファイル")   # 途中物の置き場（メモリシステム「一時ファイル の規則」）
 
 
 def _tmp_left(top, skip=None):
-    """作業木の 一時ファイル の置き場に残る紙（.DS_Store・__pycache__ は数えない）。
+    """作業木の 一時ファイル の置き場で HEAD と同一と確認できない紙（.DS_Store・__pycache__ は数えない）。
     🩸 会員の報告（箱 n=7000）: 置き場は .gitignore で外れる＝status にも push の確かめにも出ず、`git worktree remove` が中身ごと消す（5 回）"""
     left = []
-    for d, dirs, files in os.walk(top):
+
+    def unreadable(error):
+        raise Stop(2, f"⛔ 一時ファイルの有無を確認できないため畳まない: {error}")
+
+    for d, dirs, files in os.walk(top, onerror=unreadable):
         rel_d = os.path.relpath(d, top)
-        dirs[:] = [x for x in dirs if x != ".git" and not os.path.islink(os.path.join(d, x))
-                   and not (rel_d == "." and skip and x == skip)]
-        if any(p in TMP_DIRS for p in rel_d.split(os.sep)):
+        in_tmp = any(p in TMP_DIRS for p in rel_d.split(os.sep))
+        for name in dirs[:]:
+            path = os.path.join(d, name)
+            if name == ".git" or (rel_d == "." and name == skip):
+                dirs.remove(name)
+            elif os.path.islink(path):
+                dirs.remove(name)
+                if in_tmp or name in TMP_DIRS:
+                    left.append(path)
+        if in_tmp:
             left += [os.path.join(d, f) for f in files if f not in ("__pycache__", ".DS_Store")]
-    return sorted(left)
+    if not left:
+        return []
+    tree = _head_tree(top)
+    unsaved = []
+    for path in sorted(left):
+        rel = os.path.relpath(path, top)
+        mode, blob = tree.get(rel, (None, None))
+        if (mode in ("100644", "100755") and not os.path.islink(path)
+                and os.path.isfile(path)):
+            # index や clean フィルターを介さず、手元の中身そのものを比べる。
+            result = git("hash-object", "--no-filters", "--", rel, cwd=top, check=False)
+            if result.returncode == 0 and result.stdout.strip() == blob:
+                continue
+        unsaved.append(path)
+    return unsaved
 
 
 def _assert_no_tmp(top, inner_top, inner):
@@ -537,7 +567,7 @@ def _assert_no_tmp(top, inner_top, inner):
     if left:
         shown = "\n".join(f"   - {os.path.relpath(f, top)}" for f in left[:20])
         more = f"\n   （ほか {len(left) - 20} 本）" if len(left) > 20 else ""
-        raise Stop(2, f"⛔ 畳まない: 作業木の 一時ファイル に紙が {len(left)} 本残る（git の外＝畳むと中身ごと消える）。何も消していない。\n"
+        raise Stop(2, f"⛔ 畳まない: 作業木の 一時ファイル にHEAD と同じ中身と確認できない紙が {len(left)} 本残る。何も消していない。\n"
                       f"   要る物は 一時ファイル の外（一次資料/ など）へ移して保存し、要らない物は 1 本ずつ消してから撃ち直す\n{shown}{more}")
 
 

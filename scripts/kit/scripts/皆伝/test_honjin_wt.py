@@ -11,7 +11,7 @@
    ④ 畳む口 close --only-missing: 手元に在る物が全部 HEAD と同じ中身のときだけ畳む。本物の変更・HEAD に無い紙・送っていない
       commit が 1 つでも在れば畳まない（陰性対照）。kill の形（index 無し・全件 `D `・残りは `??`）も畳める
    ⑤ 一時ファイルの門（箱 n=7000・会員の報告）: close は、作業木の 一時ファイル の置き場（中の OS の 11一時ファイル/・箱の 一時ファイル/）に
-      紙が 1 本でも残れば rc 2 で畳まない（git の外＝status に出ず、worktree remove が中身ごと消す）。空の置き場（と .DS_Store だけ）は畳む（陰性対照）
+      HEAD と同じと確認できない紙が 1 本でも残れば rc 2 で畳まない。空の置き場（と .DS_Store だけ）は畳む（陰性対照）
 🚨 本物の本陣・中の OS には触らない: 毎回、使い捨ての本陣の形（入れ子 2 本＋bare 2 本）を一時ディレクトリに作る。
 """
 import os
@@ -294,6 +294,44 @@ class Shelf(unittest.TestCase):
             self.assertIn(os.path.relpath(f, self.w), p.stderr)              # 残る紙の道を出す
             self.assertTrue(os.path.isfile(f), f)                            # 紙は消えていない
         self.assertTrue(os.path.isdir(self.wi) and os.path.isdir(self.w))
+
+    def saved_tmp(self):
+        f = os.path.join(self.wi, "11一時ファイル", "保存済み.txt")
+        write(f, "保存済み\n")
+        git(self.wi, "add", "-f", "--", f)
+        git(self.wi, "commit", "-qm", "置き場の紙を保存")
+        git(self.wi, "push", "-q", "origin", "HEAD:main")
+        return f
+
+    def test_close_folds_saved_tmp(self):
+        self.saved_tmp()
+        self.wt_cmd(self.w, "close")
+        self.assertFalse(os.path.exists(self.w))
+
+    def test_close_keeps_saved_tmp_and_extra(self):
+        saved = self.saved_tmp()
+        extra = os.path.join(self.wi, "11一時ファイル", "未保存.txt")
+        write(extra, "途中")
+        p = self.wt_cmd(self.w, "close", check=False)
+        self.assert_tmp_kept(p, extra)
+        self.assertNotIn(os.path.basename(saved), p.stderr)
+        self.assertEqual(read(saved), "保存済み\n")
+        self.assertEqual(read(extra), "途中")
+
+    def test_close_keeps_changed_saved_tmp(self):
+        f = self.saved_tmp()
+        write(f, "変更後")
+        git(self.wi, "add", "-f", "--", f)
+        self.assert_tmp_kept(self.wt_cmd(self.w, "close", check=False), f)
+        self.assertEqual(read(f), "変更後")
+
+    def test_close_keeps_tmp_directory_link(self):
+        link = os.path.join(self.wi, "11一時ファイル", "別名")
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(self.w, link)
+        p = self.wt_cmd(self.w, "close", check=False)
+        self.assert_tmp_kept(p)
+        self.assertTrue(os.path.islink(link))
 
     def test_close_keeps_tmp_in_inner_os(self):
         """陽性対照: 中の OS の 11一時ファイル/ に紙が 1 本 → rc 2 で畳まない（素の close）"""
