@@ -3,7 +3,7 @@
 
 仕様から書く（終わりの定義）:
   金庫の一覧（list_secrets の出力）を渡すと、説明の「期限 YYYY-MM-DD」を近い順に並べ、残り 14 日以内か切れた物に 🔴
-  陰性対照: 期限の書かれていない項目は出ない／一覧を渡さないと「取得不能」（「（なし）」や 0 件とは書かない）／15 日以上先に印は付かない
+  陰性対照: 期限の書かれていない項目は出ない／一覧も前回の行もないと「取得不能」（「（なし）」や 0 件とは書かない）／15 日以上先に印は付かない
   出すのは項目名と期限だけ（説明の他の文は出さない）
   期限の節は棚の差分の節の後ろ（1〜8 の節の番号は動かさない）
 """
@@ -68,6 +68,22 @@ class Kigen(unittest.TestCase):
         self.assertIsNone(B.read_vault("/nonexistent/zz-vault.txt", TODAY)[0])
         self.assertIsNone(B.read_vault(write("全然ちがう出力\n• 期限 2026-11-20\n"), TODAY)[0])
 
+    def test_recount_without_vault(self):
+        board = """## 9. 期限（金庫の鍵）
+| 印 | 項目 | 期限 | 残り |
+|---|---|---|---|
+|  | 検体 | 2027-01-01 | あと 40 日 |
+| 🔴 | 遠い | 2027-01-06 | 今日まで |
+"""
+        def recount(day):
+            return B.vault_section(today=day, previous=board)
+
+        rows = recount(dt.date(2026, 12, 22))
+        self.assertIn("| 🔴 | 検体 | 2027-01-01 | あと 10 日 |", rows)
+        self.assertIn("|  | 遠い | 2027-01-06 | あと 15 日 |", rows)
+        self.assertIn("| 🔴 | 検体 | 2027-01-01 | 今日まで |", recount(dt.date(2027, 1, 1)))
+        self.assertIn("| 🔴 | 検体 | 2027-01-01 | 1 日前に切れた |", recount(dt.date(2027, 1, 2)))
+
     def test_boundary_14_red_15_plain(self):
         rows, _ = B.read_vault(write(vault_text([f"• 十四 — 期限 {d(14)}", f"• 十五 — 期限 {d(15)}"])), TODAY)
         self.assertEqual({r["名前"]: r["印"] for r in rows}, {"十四": "🔴", "十五": ""})
@@ -96,11 +112,11 @@ class Kigen(unittest.TestCase):
             self.assertIn("外の合鍵 A", text)
             self.assertLess(text.index("## 8. "), text.index("## 9. 期限（金庫の鍵）"))
             self.assertNotIn("zz-hidden", text)
-            p = run()                                   # 陰性対照: --vault なしは取得不能（0 件にしない）
+            p = run()                                   # 一覧省略でも前回の項目を残す
             self.assertEqual(p.returncode, 0, p.stderr)
             nine = open(out, encoding="utf-8").read().split("## 9. 期限（金庫の鍵）", 1)[1]
-            self.assertIn("取得不能", nine)
-            self.assertNotIn("外の合鍵", nine)
+            self.assertIn("数え直", nine)
+            self.assertIn("外の合鍵", nine)
         h = subprocess.run([sys.executable, os.path.join(HERE, "build_scope_progress.py"), "--help"],
                            capture_output=True, text=True)
         self.assertIn("--vault", h.stdout)

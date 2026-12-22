@@ -932,6 +932,16 @@ def _vault_name(line):
     return s[:min(cut)] if cut else s
 
 
+def deadline_row(name, date_text, today):
+    try:
+        d = dt.date(*map(int, date_text.split("-")))
+    except ValueError:
+        return {"名前": name, "期限": date_text, "残り": "日付が読めない", "印": "🔴", "_k": dt.date.min}
+    left = (d - today).days
+    rest = f"あと {left} 日" if left > 0 else ("今日まで" if left == 0 else f"{-left} 日前に切れた")
+    return {"名前": name, "期限": d.isoformat(), "残り": rest, "印": "🔴" if left <= KIGEN_WARN_DAYS else "", "_k": d}
+
+
 def read_vault(path, today=None):
     """→ (rows|None, 理由・件数の文)。rows=[{名前, 期限, 残り, 印}] 期限の近い順。None は取得不能（理由つき）。"""
     if not path:
@@ -951,28 +961,52 @@ def read_vault(path, today=None):
         if not m:
             continue
         name = _vault_name(ln.strip())
-        try:
-            d = dt.date.fromisoformat("-".join(f"{int(x):02d}" for x in m.group(1).split("-")))
-        except ValueError:
-            rows.append({"名前": name, "期限": m.group(1), "残り": "日付が読めない", "印": "🔴", "_k": dt.date.min}); continue
-        left = (d - today).days
-        rest = f"あと {left} 日" if left > 0 else ("今日まで" if left == 0 else f"{-left} 日前に切れた")
-        rows.append({"名前": name, "期限": d.isoformat(), "残り": rest, "印": "🔴" if left <= KIGEN_WARN_DAYS else "", "_k": d})
+        rows.append(deadline_row(name, m.group(1), today))
     rows.sort(key=lambda r: r["_k"])
     return rows, f"金庫 {len(items)} 件のうち期限の書かれた項目 {len(rows)} 件"
 
 
-def vault_section(vault_path=None, today=None):
-    """期限の節の行（見出しから）。一覧なしは「取得不能」1 行（⛔ 0 件や「（なし）」と書かない）。"""
+VAULT_TITLE = "## 9. 期限（金庫の鍵）"
+VAULT_HEADER = ["| 印 | 項目 | 期限 | 残り |", "|---|---|---|---|"]
+
+
+def previous_vault_rows(board, today):
+    """直前の板から期限表の連続した行だけを戻す。注記や他の節は引き継がない。"""
+    lines = board.splitlines()
+    if VAULT_TITLE not in lines:
+        return []
+    start = lines.index(VAULT_TITLE) + 1
+    for i in range(start, len(lines)):
+        if lines[i].startswith("#"):
+            break
+        if lines[i:i + 2] == VAULT_HEADER:
+            rows = []
+            for line in lines[i + 2:]:
+                if not re.fullmatch(r"\| [^|]* \| [^|]* \| \d{4}-\d{1,2}-\d{1,2} \| [^|]* \|", line):
+                    break
+                _, _, name, date_text, _, _ = line.split("|")
+                rows.append(deadline_row(name.strip(), date_text.strip(), today))
+            return rows
+    return []
+
+
+def vault_section(vault_path=None, today=None, previous=""):
     rows, why = read_vault(vault_path, today)
-    L = ["", "## 9. 期限（金庫の鍵）", "",
+    L = ["", VAULT_TITLE, "",
          f"> 金庫の各項目の説明に `期限 YYYY-MM-DD` と書いた物だけを近い順に出す。🔴 は残り {KIGEN_WARN_DAYS} 日以内か切れた物。"
          "期限の正本は金庫の説明（⛔ 写しを作らない）。出すのは項目名と期限だけ。", ""]
-    if rows is None:
+    if vault_path is None:
+        rows = previous_vault_rows(previous, today or dt.date.today())
+        if not rows:
+            return L + [f"取得不能（{why}）"]
+        L.append("今回は金庫を測っていません。残り日数と 🔴 は今日の日付で数え直しました。項目と期限は前回 `--vault` を渡したときのものです。")
+    elif rows is None:
         return L + [f"取得不能（{why}）"]
-    if not rows:
+    elif not rows:
         return L + [f"期限の書かれた項目は無い（{why}）"]
-    return L + [f"（{why}）", "", "| 印 | 項目 | 期限 | 残り |", "|---|---|---|---|"] + \
+    else:
+        L.append(f"（{why}）")
+    return L + [""] + VAULT_HEADER + \
         [f"| {r['印']} | {cell(r['名前'], 60)} | {r['期限']} | {r['残り']} |" for r in rows]
 
 
@@ -1110,7 +1144,12 @@ def build(args):
           f"／11一時ファイル {'あり' if shelf['tmp'] else '**なし**'}"]
     if shelf["big_list"]:
         L += ["", "- 実体: " + " / ".join(shelf["big_list"])]
-    L += vault_section(getattr(args, "vault", None))
+    vault = getattr(args, "vault", None)
+    previous = ""
+    if vault is None and getattr(args, "out", None) and os.path.isfile(args.out):
+        with open(args.out, encoding="utf-8") as f:
+            previous = f.read()
+    L += vault_section(vault, previous=previous)
     L.append("")
     summary = (f"箱 {len(projects)}（状態なし {n['状態なし']}・語彙外 {n['語彙外']}・凍結 {len(frozen)}"
                f"・閉じた箱 {len(closed_boxes)}・墓標が読めない {len(unreadable)}）"
@@ -1204,7 +1243,7 @@ def main():
     ap.add_argument("--schedules", help="時計の控えの代わりに読む 1 本（routine の routines.json か scheduler の schedules.json）")
     ap.add_argument("--monsters", help="monster の一覧 JSON（list_monsters の結果）。無ければ「（未取得）」")
     ap.add_argument("--runs", help="便の実行の窓 tsv（既定: 11一時ファイル/便の実行-YYYY-MM.tsv を全部）")
-    ap.add_argument("--vault", help="password-manager の list_secrets の出力を保存したファイル（任意・無ければ期限の節は「取得不能」）")
+    ap.add_argument("--vault", help="password-manager の list_secrets の出力を保存したファイル（任意・省略時は前の期限行があれば残り日数を再計算）")
     ap.add_argument("--out", default=OUT_DEFAULT)
     ap.add_argument("--check", action="store_true", help="自己一致（語彙・全箱・プロジェクト〜待ち受けの 4 節の一致）。exit 0/1・書かない")
     args = ap.parse_args()
