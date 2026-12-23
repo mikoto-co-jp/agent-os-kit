@@ -100,6 +100,69 @@ class Shelf(unittest.TestCase):
     def head(self, repo):
         return git(self.d, "--git-dir", repo + ".git", "rev-parse", "main").stdout.strip()
 
+    def test_bad_paths_before_either_save(self):
+        write(os.path.join(self.wi, "01商品資産/a.md"), "変更")
+        write(os.path.join(self.w, "c.txt"), "変更")
+        def tips():
+            return [(git(w, "rev-parse", "HEAD").stdout, self.head(r),
+                     git(w, "diff", "--cached").stdout)
+                    for w, r in ((self.w, self.hj), (self.wi, self.os1))]
+        before = tips()
+        for cwd, paths, missing in [
+            (self.w, ["無い.md"], ["無い.md"]),
+            (self.wi, ["検体OS/01商品資産/a.md"], ["検体OS/01商品資産/a.md", "01商品資産/a.md"]),
+            (self.w, ["main", ":(glob)*.txt"], ["main", ":(glob)*.txt"]),
+            (self.w, ["c.txt", "検体OS/01商品資産/a.md", "誤 字", "検体OS/無い"],
+             ["誤 字", "検体OS/無い"]),
+        ]:
+            with self.subTest(paths=paths):
+                p = self.wt_cmd(cwd, "push", "-m", "検体", "--", *paths, check=False)
+                self.assertEqual(tips(), before)
+                self.assertEqual(p.returncode, 2)
+                for name in missing:
+                    self.assertIn(name, p.stderr)
+
+    def test_lookup_failure_stops_before_save(self):
+        git(self.w, "update-ref", "-d", "refs/remotes/origin/main")
+        write(os.path.join(self.wi, "01商品資産/a.md"), "変更")
+        before = self.head(self.os1)
+        p = self.wt_cmd(self.w, "push", "-m", "検体", "--", "検体OS/01商品資産/a.md", "不明", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("git", p.stderr)
+        self.assertIn("失敗", p.stderr)
+        self.assertNotIn("見つからない道", p.stderr)
+        self.assertEqual(self.head(self.os1), before)
+
+    def test_delete_and_retry(self):
+        os.unlink(os.path.join(self.w, "c.txt"))
+        self.wt_cmd(self.w, "push", "-m", "削除", "--", "c.txt")
+        self.assertNotEqual(self.origin(self.hj, "c.txt").returncode, 0)
+        git(self.wi, "rm", "01商品資産/a.md")
+        git(self.wi, "commit", "-qm", "削除")
+        self.wt_cmd(self.wi, "push", "-m", "再送", "--", "01商品資産/a.md")
+        self.assertEqual(self.head(self.os1), git(self.wi, "rev-parse", "HEAD").stdout.strip())
+
+    def test_move_and_literal(self):
+        git(self.w, "mv", "c.txt", "新 規.txt")
+        self.wt_cmd(self.w, "push", "-m", "改名", "--", "c.txt", "新 規.txt")
+        self.assertEqual(self.origin(self.hj, "新 規.txt").stdout, "base\n")
+        self.assertNotEqual(self.origin(self.hj, "c.txt").returncode, 0)
+        write(os.path.join(self.w, "[a].txt"), "対象")
+        write(os.path.join(self.w, "a.txt"), "対象外")
+        self.wt_cmd(self.w, "push", "-m", "文字", "--", "[a].txt")
+        self.assertEqual(self.origin(self.hj, "[a].txt").stdout, "対象")
+        self.assertNotEqual(self.origin(self.hj, "a.txt").returncode, 0)
+        write(os.path.join(self.wi, "01商品資産/a.md"), "変更")
+        self.wt_cmd(self.wi, "push", "-m", "一式", "--", "01商品資産")
+        self.assertEqual(self.origin(self.os1, "01商品資産/a.md").stdout, "変更")
+
+    def test_sparse_is_not_deletion(self):
+        path = "09アーカイブ/案件/2000-01-00-凍結/証跡.md"
+        self.assertFalse(os.path.exists(os.path.join(self.w, path)))
+        before = self.head(self.hj)
+        self.wt_cmd(self.w, "push", "-m", "凍結", "--", path)
+        self.assertEqual(self.head(self.hj), before)
+
     # ---------- ① ----------
     def test_push_with_diff_lands(self):
         """陽性対照: 差分ありの push は今どおり載る"""

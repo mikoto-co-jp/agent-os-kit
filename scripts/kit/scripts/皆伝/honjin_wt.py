@@ -15,6 +15,7 @@ usage:
   python3 honjin_wt.py open <short_id>               席の作業木 2 本を切る（在ればそのパスを返すだけ）。stdout 最終行＝本陣側のパス
   python3 honjin_wt.py sync                          自席の作業木 2 本を origin/main へ追随させる（cwd が自席の作業木の中）
   python3 honjin_wt.py push -m <msg> -- <path>...    <path> だけを commit して origin/main へ push する。
+                                                     今いる作業木の根からの道を指定。存在しない道があれば両方とも保存せず終了（削除・改名・未送信の再送は可）。
                                                      差分が無くても、自席の HEAD に origin/main に無い commit が在れば送る（0 本なら何もしない）。
                                                      門（hook）が commit を止めたら、<path> の下で index に積んだ物を戻してから止まる
                                                      `<中の OS>/` で始まる道は中の OS の作業木で、それ以外は本陣の作業木で commit する
@@ -337,8 +338,8 @@ def _in_archived(p):
 def _sparse_staged(top, paths):
     """道の下で、sparse の外（skip-worktree）の印が付いたまま HEAD と違う物を index に積んでいる道。
     `git commit -- <道>` は手元の実物から commit を作り直すので、印の付いた物を見ずに飛ばす（漏れる）。"""
-    skip = {l[2:] for l in git("ls-files", "-t", "-z", "--", *paths, cwd=top).stdout.split("\0") if l.startswith("S ")}
-    staged = git("diff", "--cached", "--name-only", "--no-renames", "-z", "--", *paths, cwd=top).stdout.split("\0")
+    skip = {l[2:] for l in git("--literal-pathspecs", "ls-files", "-t", "-z", "--", *paths, cwd=top).stdout.split("\0") if l.startswith("S ")}
+    staged = git("--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z", "--", *paths, cwd=top).stdout.split("\0")
     return skip.intersection(staged)
 
 
@@ -351,8 +352,8 @@ def _commit_from_index(top, msg, paths, label):
     env = {"GIT_INDEX_FILE": tmp}
     try:
         git("read-tree", "HEAD", cwd=top, env=env)
-        git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--sparse", "--", *paths, cwd=top, env=env)
-        entries = git("ls-files", "-s", "-z", "--", *paths, cwd=top).stdout
+        git("--literal-pathspecs", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--sparse", "--", *paths, cwd=top, env=env)
+        entries = git("--literal-pathspecs", "ls-files", "-s", "-z", "--", *paths, cwd=top).stdout
         if entries:
             p = subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=top, input=entries,
                                capture_output=True, text=True, env={**os.environ, **env})
@@ -366,7 +367,7 @@ def _commit_from_index(top, msg, paths, label):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    if git("diff", "--cached", "--quiet", "HEAD", "--", *paths, cwd=top, check=False).returncode != 0:
+    if git("--literal-pathspecs", "diff", "--cached", "--quiet", "HEAD", "--", *paths, cwd=top, check=False).returncode != 0:
         raise Stop(2, f"🚨 {label}: commit の後も <道> の下に index と HEAD の差が残る（漏れ）。push しない")
     return True
 
@@ -378,21 +379,26 @@ def _commit(top, msg, paths, label):
     #    `--sparse` が無いと「sparse-checkout の外」で落ちる（手本の棚の陰性対照で確かめた）。
     #    ⇒ 案件/ の下の道にだけ `--sparse` を渡す（他の道は今までどおり＝外した道へ黙って書かない）
     here = [p for p in paths if os.path.lexists(os.path.join(top, p))]
-    gone = [p for p in paths if p not in here]
+    # 手元に展開していない index の項目は削除しない。フォルダ内も個別に判定する。
+    absent = [p for p in paths if p not in here]
+    gone = []
+    if absent:
+        entries = git("--literal-pathspecs", "ls-files", "-t", "-z", "--", *absent, cwd=top)
+        gone = [line[2:] for line in entries.stdout.split("\0") if line and not line.startswith("S ")]
     for sparse in (False, True):
         flag = ["--sparse"] if sparse else []
         add = [p for p in here if _in_archived(p) == sparse]
         rm = [p for p in gone if _in_archived(p) == sparse]
         if add:
-            git("add", *flag, "--", *add, cwd=top)
+            git("--literal-pathspecs", "add", *flag, "--", *add, cwd=top)
         if rm:
-            git("rm", "-r", "-q", "--cached", "--ignore-unmatch", *flag, "--", *rm, cwd=top)
-    if git("diff", "--cached", "--quiet", "--", *paths, cwd=top, check=False).returncode == 0:
+            git("--literal-pathspecs", "rm", "-r", "-q", "--cached", "--ignore-unmatch", *flag, "--", *rm, cwd=top)
+    if git("--literal-pathspecs", "diff", "--cached", "--quiet", "--", *paths, cwd=top, check=False).returncode == 0:
         print(f"— {label}: 差分なし（commit しない）")
         return False
     if _sparse_staged(top, paths):
         return _commit_from_index(top, msg, paths, label)
-    p = subprocess.run(["git", "commit", "-q", "-m", msg, "--", *paths], cwd=top, capture_output=True, text=True)
+    p = subprocess.run(["git", "--literal-pathspecs", "commit", "-q", "-m", msg, "--", *paths], cwd=top, capture_output=True, text=True)
     sys.stdout.write(p.stdout); sys.stderr.write(p.stderr)
     if p.returncode != 0:
         raise Stop(2, f"❌ {label}: commit が失敗（hook が止めた可能性・上の出力を読む）rc={p.returncode}。{_unstage(top, paths)}")
@@ -403,7 +409,7 @@ def _unstage(top, paths):
     """commit が止まったとき、この道具が <道> の下で index に積んだ物を HEAD の形へ戻す（手元のファイルはそのまま）。
     🔑 戻さないと、止まった後に席が撃つ別の commit（`git commit` の素撃ち・他の道具）が、積んだままの物を黙って拾う。
     → 戻せた／戻せなかった（戻し方）を 1 文で返す（Stop の言い方に足す）"""
-    p = git("reset", "-q", "HEAD", "--", *paths, cwd=top, check=False)
+    p = git("--literal-pathspecs", "reset", "-q", "HEAD", "--", *paths, cwd=top, check=False)
     if p.returncode == 0:
         return "index は撃つ前の形に戻した（手元のファイルは変えていない）"
     return (f"⚠️ index に積んだ物が残っている（戻せなかった: {p.stderr.strip()}）。"
@@ -429,20 +435,43 @@ def _save(top, msg, paths, label):
     return push_head(top, label)
 
 
+def _known_path(top, path):
+    if os.path.lexists(os.path.join(top, path)):
+        return True
+    # --with-tree は index から既に消えた HEAD の道も含む。git の失敗は Stop のまま返す。
+    if git("--literal-pathspecs", "ls-files", "-z", "--with-tree=HEAD", "--", path, cwd=top).stdout:
+        return True
+    # 削除の commit の後で送信が止まった場合も、同じ道で再送できる。
+    return bool(git("--literal-pathspecs", "log", "-1", "--format=%H",
+                    f"refs/remotes/{REMOTE}/{BRANCH}..HEAD", "--", path, cwd=top).stdout)
+
+
 def cmd_push(msg, paths, cwd):
     if not msg or not paths:
         raise Stop(2, "❌ push には -m <msg> と -- <path>... が要る（⛔ 全部は commit しない）")
     top, inner_top = own_pair(cwd)
     outer, inner = [], []
+    missing = []
     for p in paths:
         ap = os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd, p))
         rel = os.path.relpath(ap, top)
         if rel.startswith(".."):
             raise Stop(2, f"⛔ {p} は自席の作業木の外")
         if rel == INNER or rel.startswith(INNER + os.sep):
-            inner.append(os.path.relpath(ap, inner_top))
+            repo, group, path = inner_top, inner, os.path.relpath(ap, inner_top)
         else:
-            outer.append(rel)
+            repo, group, path = top, outer, rel
+        if not _known_path(repo, path):
+            hint = ""
+            if repo == inner_top and path.startswith(INNER + os.sep):
+                short = os.path.relpath(path, INNER)
+                if _known_path(repo, short):
+                    hint = f"（中の OS からなら {short}）"
+            missing.append(p + hint)
+        group.append(path)
+    if missing:
+        raise Stop(2, "❌ 見つからない道: " + "、".join(missing) +
+                   "\n今いる作業木の根からの道を確かめて、指定し直してください。")
     # 中の OS を先に: 本陣の commit が中の OS の道具（hook）を新しい形で撃てるように
     if inner:
         _save(inner_top, msg, inner, "中の OS")
