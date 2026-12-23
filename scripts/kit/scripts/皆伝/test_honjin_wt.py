@@ -15,6 +15,8 @@
 🚨 本物の本陣・中の OS には触らない: 毎回、使い捨ての本陣の形（入れ子 2 本＋bare 2 本）を一時ディレクトリに作る。
 """
 import os
+import shlex
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -420,6 +422,125 @@ class Shelf(unittest.TestCase):
         p = self.wt_cmd(self.w, "close")
         self.assertIn("畳んだ", p.stdout)
         self.assertFalse(os.path.exists(self.w))
+
+
+class Refresh(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="更新 試験 ")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.hj = self.base / "本陣"
+        self.inner = self.hj / "検体OS"
+        self.state = self.inner / "11一時ファイル"
+        self.kit = self.base / "器"
+        sc = self.inner / "scripts"
+        sc.mkdir(parents=True)
+        (self.hj / "scripts").symlink_to("検体OS/scripts")
+        shutil.copy(Path(HERE) / "honjin_wt.py", sc)
+        shutil.copy(Path(TOOLS) / "honjin.py", sc)
+        write(self.hj / ".gitignore", "検体OS/\n")
+        write(self.hj / ".claude/rules/主君.md", "# 主君 — 検体\n")
+        write(self.inner / ".gitignore", "11一時ファイル/\n")
+        write(sc / "make-kit.sh", "# kit\n")
+        write(sc / "a.py", "# base\n")
+        for name in ("make-kit.sh", "a.py"):
+            for root in (self.kit, sc / "kit"):
+                write(root / "scripts" / name, read(sc / name))
+        shutil.copy(sc / "honjin.py", self.kit / "scripts")
+        shutil.copy(sc / "honjin.py", sc / "kit/scripts")
+        for repo in (self.hj, self.inner):
+            git(repo, "init", "-q", "-b", "main")
+            for name in git(repo, "ls-files", "-zo", "--exclude-standard").stdout.split("\0"):
+                if name:
+                    git(repo, "add", "--", name)
+            git(repo, "commit", "-qm", "base")
+            git(repo, "init", "-q", "--bare", "-b", "main", str(repo) + ".git")
+            git(repo, "remote", "add", "origin", str(repo) + ".git")
+            git(repo, "push", "-q", "origin", "main")
+        self.w = Path(self.wt(self.hj, "open", SID).stdout.strip().splitlines()[-1])
+
+    def wt(self, cwd, *args, check=True):
+        return run(cwd, sys.executable, "scripts/honjin_wt.py", *args,
+                   env={"HONJIN_ROOT": str(self.hj)}, check=check)
+
+    def refresh(self, cwd):
+        return run(cwd, sys.executable, "scripts/honjin.py", "refresh", cwd, self.kit,
+                   env={"TMPDIR": str(self.base)}).stdout
+
+    def changed(self, mine):
+        write(self.kit / "scripts/a.py", "# new\n")
+        write(self.kit / "紙.md", "新しい紙\n")
+        if mine:
+            write(self.w / "検体OS/scripts/a.py", "# mine\n")
+        msg = self.refresh(self.w)
+        cmd = shlex.split(next(x for x in msg.splitlines() if x.strip().endswith("--apply-rules")))
+        out = Path(cmd[-2])
+        self.assertEqual(out.parent, self.state)
+        self.assertIn(str(out / "差分.md"), msg)
+        self.assertEqual(read(self.w / "検体OS/scripts/a.py"), "# mine\n" if mine else "# new\n")
+        run(self.w, *cmd)
+        self.assertEqual(read(self.w / "検体OS/紙.md"), "新しい紙\n")
+        self.wt(self.w, "push", "-m", "更新", "--", "検体OS/scripts/a.py",
+                "検体OS/scripts/kit/scripts/a.py", "検体OS/紙.md")
+        self.wt(self.w, "close")
+        self.assertFalse(self.w.exists())
+        self.assertTrue(read(out / "差分.md"))
+        self.assertEqual(read(out / "混ぜた紙/中の OS/紙.md"), "新しい紙\n")
+        if mine:
+            self.assertTrue((out / "器と違う道具/scripts/a.py.diff").is_file())
+
+    def test_changed(self):
+        self.changed(False)
+
+    def test_kept(self):
+        self.changed(True)
+
+    def test_two(self):
+        other = Path(self.wt(self.hj, "open", "1234abcd").stdout.strip().splitlines()[-1])
+        for w in (other, self.w):
+            write(self.kit / "紙.md", w.name)
+            msg = self.refresh(w)
+            cmd = shlex.split(next(x for x in msg.splitlines() if x.strip().endswith("--apply-rules")))
+            self.wt(w, "close")
+            self.assertEqual(read(Path(cmd[-2]) / "混ぜた紙/中の OS/紙.md"), w.name)
+        self.assertEqual(len(list(self.state.glob("器の更新-*/差分.md"))), 2)
+
+    def test_current(self):
+        self.assertIn("判定: 更新なし", self.refresh(self.w))
+        self.wt(self.w, "close")
+        self.assertFalse(self.w.exists())
+        self.assertFalse(list(self.base.glob("器の取得-*")))
+        self.assertIn("判定: 更新なし", self.refresh(self.hj))
+        self.assertEqual(len(list(self.state.glob("器の更新-*/差分.md"))), 2)
+        self.assertFalse(git(self.inner, "status", "--porcelain").stdout)
+
+    def test_unrelated(self):
+        paper = self.w / "検体OS/11一時ファイル/途中.txt"
+        write(paper, "残す")
+        self.refresh(self.w)
+        self.assertEqual(self.wt(self.w, "close", check=False).returncode, 2)
+        self.assertEqual(read(paper), "残す")
+        self.assertEqual(list(paper.parent.iterdir()), [paper])
+
+    def test_failed_copy_is_retained(self):
+        (self.kit / "scripts/make-kit.sh").unlink()
+        result = run(self.w, sys.executable, "scripts/honjin.py", "refresh", self.w, self.kit,
+                     env={"TMPDIR": str(self.base)}, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        copy, = self.base.glob("器の取得-*")
+        self.assertIn(str(copy), result.stdout)
+        self.assertTrue((copy / "kit/scripts/a.py").exists())
+
+    def test_fallback(self):
+        # 根の一時領域が git に載る場合は書かない
+        write(self.inner / ".gitignore", "")
+        self.assertIn("畳む前に読む", self.refresh(self.w))
+        self.assertTrue(list((self.w / "検体OS/11一時ファイル").glob("器の更新-*/差分.md")))
+
+    def test_legacy_update(self):
+        run(self.w, sys.executable, self.kit / "scripts/honjin.py", "update", self.w, self.kit)
+        self.assertTrue(list((self.w / "検体OS/11一時ファイル").glob("器の更新-*/差分.md")))
+
 
 if __name__ == "__main__":
     unittest.main()

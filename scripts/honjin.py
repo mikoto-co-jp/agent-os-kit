@@ -27,9 +27,11 @@ usage:
   python3 honjin.py update <本陣> <差分の dir> --apply-rules  持ち主の OK の後に、混ぜた紙（規矩・メモリシステム・地図・箱の README）を当てる
   python3 honjin.py refresh <本陣> [<取得元>]      新しい器を取ってきて置き直す（器が新しくなったら撃つ口・箱 n=7000）。<取得元> は器を最初に取った所
                                                   （省けば環境変数 HONJIN_KIT_REMOTE。git の取得元か、make-kit.sh で切り出した dir）。
-                                                  中の OS の 11一時ファイル/器の取得-<日時>/ に取り、**新しい器の honjin.py** で update → --apply-tools を撃つ
+                                                  OS の一時領域に取り、**新しい器の honjin.py** で update → --apply-tools を撃つ
                                                   ＝道具と器の写し（scripts/kit/）が新しい版になる（会員が直した道具・別名は替えない＝見分けは update と同じ 1 つ）。
                                                   紙（規則・地図）は当てない＝最後に出す --apply-rules の 1 行を持ち主の OK の後に撃つ。保存は道を全部書いて中の OS へ
+                                                  成功時は取得した写しだけを消す。差分は根の中の OS の 11一時ファイル/器の更新-<日時>-<印>/ に残す。
+                                                  旧版からの初回だけは作業木に写しと差分が残る。畳む前に差分を退避する。
   python3 honjin.py kaiden <本陣>                  皆伝の機体にだけ: 席ごとの作業場所の道具（器の写しの scripts/皆伝/honjin_wt.py）を中の OS の scripts/ に置く
   python3 honjin.py selftest                       一時 dir で lift・move・rollback・ledger・update を撃つ（負制御こみ）。exit 0＝合格
 
@@ -42,6 +44,7 @@ import difflib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -597,13 +600,13 @@ def put_tools(osdir, state=None):
     return changed, kept
 
 
-def update(hj, kit):
+def update(hj, kit, out=None):
     hj = os.path.realpath(hj); kit = os.path.realpath(kit)
     osdir = inner_of(hj)
     if not os.path.isfile(os.path.join(kit, "scripts", "make-kit.sh")):
         raise Stop(f"{kit} は器の切り出しではない（scripts/make-kit.sh が無い）")
     a, b = version_of(hj) or "（無い＝最初の器）", version_of(kit) or "（無い）"
-    out = os.path.join(osdir, STATE_DIR, f"器の更新-{NOW}")
+    out = out or os.path.join(osdir, STATE_DIR, f"器の更新-{NOW}")
     os.makedirs(os.path.join(out, "混ぜた紙"), exist_ok=True)
     v = fill_values(hj, osdir)
     say(f"== update: 器の版 今 {a} → 新しい器 {b}（答え {len(v)} 個を主君.md と棚から読んだ: {', '.join(v)}）")
@@ -678,18 +681,18 @@ def update(hj, kit):
     return 0
 
 
-def apply_tools(hj, kit):
+def apply_tools(hj, kit, out=None):
     """道具を入れ替える。見分けは move と同じ {@link tool_verdicts}＝会員が直した道具と、器の写しが無い道具は替えず、
     新しい器との差分を 11一時ファイル/器の更新-<日時>/器と違う道具/ に置く（箱 n=5351）。器の写し（scripts/kit/）は替える＝次の更新の元"""
     hj = os.path.realpath(hj); kit = os.path.realpath(kit); osdir = inner_of(hj)
-    out = os.path.join(osdir, STATE_DIR, f"器の更新-{NOW}")
+    out = out or os.path.join(osdir, STATE_DIR, f"器の更新-{NOW}")
     changed, kept, nobase, alias = place_tools(osdir, kit, out, with_copy=True)
     for r in changed:
         say(f"  ~ {r}")
     for r in kept:
         if r in alias:
             say(f"  = {r}（替えない（{alias_why(osdir, r)}））"); continue
-        say(f"  = {r}（替えない（{'器の写しが無い' if r in nobase else '会員が直した'}）・差分: {os.path.relpath(out, osdir)}/器と違う道具/{r}.diff）")
+        say(f"  = {r}（替えない（{'器の写しが無い' if r in nobase else '会員が直した'}）・差分: {out}/器と違う道具/{r}.diff）")
     if kept:
         os.makedirs(out, exist_ok=True)
         json.dump({"kit": kit, "changed": changed, "kept": kept, "kept_nobase": nobase, "kept_alias": alias, "at": NOW},
@@ -725,6 +728,29 @@ def apply_rules(hj, out):
 # ---------------------------------------------------------------- refresh（新しい器を取ってきて置き直す）
 
 
+def refresh_output(osdir):
+    """中の OS 自身の主作業木を使う。git の道は引用や空白分割を避ける。"""
+    def reserve(root):
+        base = os.path.join(root, STATE_DIR)
+        if os.path.islink(base):
+            raise Stop(f"{base} は別名なので差分を書けない")
+        os.makedirs(base, exist_ok=True)
+        return tempfile.mkdtemp(prefix=f"器の更新-{NOW}-", dir=base)
+
+    try:
+        top = git(osdir, "rev-parse", "--show-toplevel").stdout.rstrip("\n")
+        entry = git(osdir, "worktree", "list", "--porcelain", "-z").stdout.split("\0", 1)[0]
+        if not entry.startswith("worktree "):
+            raise Stop("主作業木が見つからない")
+        root = os.path.join(entry[len("worktree "):], os.path.relpath(osdir, top))
+        if not os.path.isdir(root) or git(root, "check-ignore", "-q", STATE_DIR + "/", check=False).returncode:
+            raise Stop("根の一時ファイルが保存の対象外か確かめられない")
+        return reserve(root)
+    except (OSError, Stop) as e:
+        say(f"⚠️ 根に差分を置けない（{e}）。今の中の OS に置くので畳む前に読む・退避する")
+        return reserve(osdir)
+
+
 def refresh(hj, src=None):
     """新しい器を取り、その器の honjin.py で update → --apply-tools を撃つ（箱 n=7000）。
     🩸 会員の報告（2026-11-21〜12-14 に 13 回）: 本文が撃てと言う道具（gate_demoto.py）が本陣に無かった。器は公開されていたが、
@@ -734,10 +760,20 @@ def refresh(hj, src=None):
     src = src or os.environ.get("HONJIN_KIT_REMOTE")
     if not src:                                           # 取得元は器に書かない（固有の名＝配布の門が止める）。セカンドブレイン設置の本文が持つ
         raise Stop("器の取得元が要る: `refresh <本陣> <取得元>` か環境変数 HONJIN_KIT_REMOTE（器を最初に取った所＝セカンドブレイン設置の本文に在る）")
-    dst = os.path.join(osdir, STATE_DIR, f"器の取得-{NOW}")
-    if os.path.lexists(dst):
-        raise Stop(f"{dst} が既に在る（同じ秒に 2 回撃った）。一呼吸おいて撃ち直す")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="器の取得-")
+    try:
+        mark = os.lstat(tmp)
+        result = refresh_from(hj, osdir, src, os.path.join(tmp, "kit"))
+        if not os.path.samestat(mark, os.lstat(tmp)):
+            raise Stop("取得の置き場が替わったので消さない")
+        shutil.rmtree(tmp)
+        return result
+    except BaseException:
+        say(f"⚠️ refresh が完了しなかった。取得の置き場を確認: {tmp}")
+        raise
+
+
+def refresh_from(hj, osdir, src, dst):
     if os.path.isdir(src) and not is_repo(src):
         shutil.copytree(src, dst, symlinks=True)              # make-kit.sh で切り出した dir（git でない）
     else:
@@ -749,22 +785,24 @@ def refresh(hj, src=None):
         raise Stop(f"{src} は器ではない（scripts/make-kit.sh と scripts/honjin.py が無い）。何も変えていない（取った物は {dst}）")
     ver = git(dst, "rev-parse", "--short", "HEAD", check=False).stdout.strip() if is_repo(dst) else "（git でない）"
     say(f"== refresh: 器を取った（{src} @ {ver}）→ {os.path.relpath(dst, hj)}")
-    up = subprocess.run([sys.executable, new_hj, "update", hj, dst], capture_output=True, text=True)
+    out = refresh_output(osdir)
+    say(f"差分: {out}/差分.md")
+    cmd = [sys.executable, new_hj, "update", hj, dst, "--output", out]
+    up = subprocess.run(cmd, capture_output=True, text=True)
     say(up.stdout.rstrip())
     if up.returncode != 0:
         say(up.stderr.rstrip()); raise Stop(f"update が落ちた（rc={up.returncode}）。何も変えていない")
     if "== 判定: 更新なし" in up.stdout:
         say("✅ refresh: 器は最新（道具も紙も中身の違い 0）。何も変えていない"); return 0
-    ud = sorted(d for d in os.listdir(os.path.join(osdir, STATE_DIR)) if d.startswith("器の更新-"))[-1]
-    # ↑ update が置いた差分の置き場（--apply-tools も同じ名の置き場を作ることがある＝先に控える）
-    ap = subprocess.run([sys.executable, new_hj, "update", hj, dst, "--apply-tools"], capture_output=True, text=True)
+    ap = subprocess.run(cmd + ["--apply-tools"], capture_output=True, text=True)
     say(ap.stdout.rstrip())
     if ap.returncode != 0:
         say(ap.stderr.rstrip()); raise Stop(f"--apply-tools が落ちた（rc={ap.returncode}）")
-    say(f"== 次の手: 紙は当てていない。差分 {os.path.relpath(os.path.join(osdir, STATE_DIR, ud), hj)}/差分.md を持ち主と見て、OK なら\n"
-        f"   python3 scripts/honjin.py update {hj} {os.path.join(osdir, STATE_DIR, ud)} --apply-rules\n"
+    say(f"== 次の手: 紙は当てていない。差分 {out}/差分.md を持ち主と見て、OK なら\n"
+        f"   python3 scripts/honjin.py update {shlex.quote(hj)} {shlex.quote(out)} --apply-rules\n"
+        f"   畳んだ後は本陣の道を別の作業木の道に替え、その作業木から実行する。旧版からの初回だけは作業木に写しと差分が残るので先に退避する\n"
         f"   ⚠️ この差分の置き場を消さない: 道具を替えた後は器の写し（3 方向の元）も新しい版＝update を撃ち直しても紙の差分は出ない\n"
-        f"   道具の保存は中の OS で道を全部書く（git -C {osdir} status --short -- scripts で替わった道を見る）")
+        f"   道具の保存は中の OS で道を全部書く（git -C {shlex.quote(osdir)} status --short -- scripts で替わった道を見る）")
     return 0
 
 
@@ -1065,6 +1103,11 @@ def main(a):
             return clocks(a[1])
         if a[:1] == ["version"] and len(a) == 2:
             say(version_of(a[1]) or "（無い＝最初の器）"); return 0
+        if a[:1] == ["update"] and a[3:4] == ["--output"] and len(a) in (5, 6):
+            if len(a) == 5:
+                return update(a[1], a[2], a[4])
+            if a[5] == "--apply-tools":
+                return apply_tools(a[1], a[2], a[4])
         if a[:1] == ["update"] and len(a) in (3, 4):
             if len(a) == 4 and a[3] == "--apply-tools":
                 return apply_tools(a[1], a[2])
