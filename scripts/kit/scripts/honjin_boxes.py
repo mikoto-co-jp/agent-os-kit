@@ -139,8 +139,13 @@ TEXT = {
     "開き直した": "ℹ️ 別の PC で閉じた箱を開き直した: {rel}（閉じた時の文は、会社の中の終わった分に残っている）",
     "飛ばした": "  ⏭️ 飛ばした: {name}（{why}）。会社の中には在る。このパソコンの紙には触っていない",
     "節が崩れた": "会社の中で書き足した分の節が崩れています: {names}。書き足す文は、この節より上に書いてください（節の題を紙の題と同じにした時は、節の題の行を消す）。節が要らなければ、始めの印から終わりの印まで丸ごと消してください",
+    "遅れて届けた": "ℹ️ 会社へまだ届いていなかった、前の保存の直しも送る: {rel}",
     "飛ばした物の抜け方": "   席へ: 飛ばした物は、会社の側（company-ops の write_box・close_box）で中身を直すか、閉じると抜けられる。もうパソコンに戻した後なら、先に boxes-move で会社へ移し直してから",
     "受領した": "  ℹ️ 会社の側で受け付けて進めている: {rel}（紙は受付のまま使える）",
+    "別のPCの紙": "  ℹ️ 正本は別の PC の紙: {rel}（会社の中に文が無い。その PC で会社へ移せる形に直して保存すると、この PC でも使える）",
+    "別のPCの紙で止めた": "正本は別の PC の紙: {rels}。会社の中に文が無いので、この PC の紙は古いかもしれない。会社の中には 1 件も書いていない。"
+                 "その PC で会社へ移せる形（長すぎない・空でない）に直して保存すると、この PC でも、もう一度取り込んで（pull-boxes）使える。"
+                 "その PC がもう無ければ、パソコンに戻し（boxes-back）、この PC の紙の名前を変えて保存してから、移し直す（boxes-move）",
     "書き出した": "   プロジェクトと受付の記録のうち、このパソコンに無かった {n} 件も、会社の中から書き出しました（09アーカイブ の中）",
     "もう戻してある": "✅ プロジェクトと受付の記録は、もうパソコンに戻してあります。いまの記録には触っていません",
     "消すか聞く": "❓ 会社の中に残っている分も消しますか。開いている分 {n} 件と、終わった分 {m} 件を消します。消すと元に戻せません。お使いのパソコンの記録は、そのまま残ります。\n"
@@ -235,6 +240,38 @@ def seen_path(top):
     return os.path.join(git_dir(top), "honjin-boxes-seen.json")
 
 
+#   前に写した版: 作業木ごと。{"器": 紙を組み立てる道具の指紋, "行": {"箱\t名前": [行の id, 版, 時刻, 会社の本文の指紋, 紙の文の指紋]}}。同じ本文を引き直さないためだけの物＝無くても、壊れていても、全部を引くだけ
+def copied_path(top):
+    return os.path.join(git_dir(top), "honjin-boxes-copied.json")
+
+
+def maker():
+    """紙を組み立てる道具の指紋。道具が替わると、同じ行からでも紙の文が変わりうる＝控えを使わない"""
+    out = hashlib.sha256()
+    for p in (__file__, parts.__file__):
+        with open(os.path.realpath(p), "rb") as f:
+            out.update(f.read())
+    return out.hexdigest()
+
+
+def copied(top):
+    try:
+        d = load(copied_path(top))
+        return d["行"] if d["器"] == maker() and isinstance(d["行"], dict) else {}
+    except (Stop, KeyError, TypeError):
+        return {}
+
+
+def copied_set(top, live, papers):
+    """live の行のうち、紙が会社の文と 1 字も違わない物だけを控える"""
+    save(copied_path(top), {"器": maker(), "行": {"\t".join(k): [*stamp(r), sha(r["text"])] for k, r in live.items() if papers.get(k) == r["text"]}})
+
+
+def stamp(r):
+    """行が変わったかを見る 4 つ。版は書く口が上げる値で、本文そのものではない＝本文の指紋も一緒に比べる"""
+    return [r["id"], r["version"], r["at"], r.get("body_sha") or sha(r["content"]["requirements"] + r["content"]["now_text"])]
+
+
 def shared_set(top, **k):
     d = load(shared_path(top)); d.update(k)
     save(shared_path(top), {a: b for a, b in d.items() if b not in (None, False)})
@@ -244,11 +281,12 @@ STEP = "\t途中"                                           # 口を 2 回以上
 
 
 SKIP = "\t飛ばした"                                         # 会社の行を飛ばしたので、この紙の保存が会社へ届いていない印（次に表と揃えた時に消える）
-OWN = "\t自分で紙に残した"                                 # 表の行を 紙のまま にしたのがこの PC だという印（紙だけでは分からない時のため）
+OWN = "\t自分で紙に残した"                                 # 表の行を 紙のまま にしたのがこの PC だという印。値＝その行の [id, 版]（切り替わる前と、前の器が書いた分は True）
 
 
-def own_set(top, keys):
-    d = load(seen_path(top)); d.update({"\t".join(k) + OWN: True for k in keys})
+def own_set(top, rows):
+    """rows＝{鍵: 紙のまま にした行の [id, 版]。まだ分からなければ True}"""
+    d = load(seen_path(top)); d.update({"\t".join(k) + OWN: v for k, v in rows.items()})
     save(seen_path(top), d)
 
 
@@ -276,10 +314,29 @@ def seen_set(top, items):
     save(seen_path(top), d)
 
 
-def skip_set(top, keys):
-    """会社の行を飛ばしたので、この紙の保存は会社へ届いていない（次に表と揃えた時に消える）。保存に在る文を、会社に在った文と読まないため"""
-    if keys:
-        save(seen_path(top), {**load(seen_path(top)), **{"\t".join(k) + SKIP: True for k in keys}})
+def skip_set(top, rows):
+    """会社の行を飛ばしたので、この紙の保存は会社へ届いていない（次に表と揃えた時に消える）。保存に在る文を、会社に在った文と読まないため。
+    rows＝{鍵: True（最後に揃えた文から直した紙）か、取り込みで混ぜた文の指紋}"""
+    if rows:
+        save(seen_path(top), {**load(seen_path(top)), **{"\t".join(k) + SKIP: v for k, v in rows.items()}})
+
+
+def late(top, table, want):
+    """飛ばしている間に保存されて、会社へ届いていない紙のうち、いま送ってよい物 → {鍵: (行, 紙の文)}。
+    会社の行が最後に揃えた文のままで、保存に在る紙が、その文から直したか・取り込みで混ぜた物だと言える時だけ（混ぜた物を捨てて前の紙に戻した時は送らない）"""
+    out = {}
+    for key, v in load(seen_path(top)).items():
+        k = tuple(key[:-len(SKIP)].split("\t")) if key.endswith(SKIP) else None
+        got = git(top, "ls-files", "-s", "-z", "--", rel_of(*k)).stdout.split(b"\0")[:-1] if k and k not in want else []
+        if len(got) != 1 or not got[0].startswith(b"100"):
+            continue
+        text = judge(k, git(top, "cat-file", "blob", got[0].split()[1].decode()).stdout)[0]
+        if text is None or CONFLICT_RX.search(text) or v not in (True, sha(text)):
+            continue
+        row = table.find(*k)
+        if row and "text" in row and row["text"] != text and sha(row["text"]) == load(seen_path(top)).get("\t".join(k)) and not torn(k, row, text):
+            out[k] = row, text
+    return out
 
 
 # ---------------------------------------------------------------- 紙
@@ -663,29 +720,35 @@ class Table:
     def _row(box, content):
         """社の 1 行。key＝(段, 名前)・text＝紙の形に組み直した文（閉じた行は 手番 と state を社が替えているので、紙と同じ文には戻らない＝組まない）。
         この道具の決まりで紙と行き来できない行には、text の代わりに why（訳）を付ける＝どの手も、その 1 件だけを飛ばす"""
-        r = {"id": box["id"], "slug": box["slug"], "shelf": box["shelf"], "version": box["version"], "state": box["state"], "seat": box.get("seat_id"),
+        r = {"id": box["id"], "slug": box["slug"], "paper": box.get("paper_path"), "shelf": box["shelf"], "version": box["version"], "at": box["updated_at"], "state": box["state"], "seat": box.get("seat_id"),
              "open": box["state"] in ("起案", "実行中"), "stage": content["stage"], "content": content, "cols": {**parts._cols(box), "created_at": box.get("created_at")}}
         if not r["open"] or r["stage"] == KEPT:
             return r
+        k, why = Table.key(r)
+        if why:
+            return {**r, "why": why}
         try:
-            k = stage_of(r), Table.name(stage_of(r), r["slug"])
-            gen = re.search(r"%23(\d+)$", r["slug"])
-            if Table.slug(*k, int(gen[1]) if gen else 1) != nfc(r["slug"]):
-                return {**r, "why": K_SLUG}
             text = Table.join(r); why = judge(k, text.encode("utf-8"))[1]
             return {**r, "key": k, **({"why": why} if why else {"text": text})}
         except (ValueError, Stop) as e:
             return {**r, "why": f"{K_SLUG}: {e}"}
 
-    def _pages(self, **where):
-        """棚の行を本文つきで全部（頁送り）"""
+    @staticmethod
+    def key(r):
+        """行の名前 → ((段, 名前), None)。紙の名と行き来できない名なら (None, 訳)"""
+        try:
+            k = stage_of(r), Table.name(stage_of(r), r["slug"])
+            gen = re.search(r"%23(\d+)$", r["slug"])
+            return (k, None) if Table.slug(*k, int(gen[1]) if gen else 1) == nfc(r["slug"]) else (None, K_SLUG)
+        except (ValueError, Stop) as e:
+            return None, f"{K_SLUG}: {e}"
+
+    def _list(self, **where):
+        """棚の一覧を全部（頁送り）"""
         cursor, seen = None, set()
         while True:
-            obj = self._ok("list_boxes", {"shelf": self.shelf, "export": True, "limit": 20, **where, **({"cursor": cursor} if cursor else {})})
-            for b in obj["boxes"]:
-                if b.get("shelf") != self.shelf:
-                    raise Stop("表の答えに別の棚の箱が在る", R_CUT)
-                yield self._row(b, b["content"])
+            obj = self._ok("list_boxes", {"shelf": self.shelf, **where, **({"cursor": cursor} if cursor else {})})
+            yield from obj["boxes"]
             cursor = obj.get("next_cursor")
             if not cursor:
                 return
@@ -693,10 +756,47 @@ class Table:
                 raise Stop("表の一覧が終わらない", R_CUT)
             seen.add(cursor)
 
+    def _pages(self, **where):
+        """棚の行を本文つきで全部"""
+        for b in self._list(export=True, limit=20, **where):
+            if b.get("shelf") != self.shelf:
+                raise Stop("表の答えに別の棚の箱が在る", R_CUT)
+            yield self._row(b, b["content"])
+
+    def light(self):
+        """開いている行の全部を、本文なしで → {表の名前: 行（鍵・段・stamp の 4 つ。紙と行き来できない名の鍵は None）}。社がまだこの一覧を持たなければ None（そのほかの断りと不通は投げる）"""
+        try:
+            return {b["slug"]: {"id": b["id"], "slug": b["slug"], "shelf": self.shelf, "version": b["version"], "at": b["updated_at"], "body_sha": b["body_sha"], "state": b["state"], "open": True, "stage": b["stage"],
+                                "key": None if b["stage"] == KEPT else self.key(b)[0]}
+                    for b in self._list(versions=True, limit=2000)}
+        except Stop as e:
+            if e.reason != R_READ:
+                raise
+            return None
+
+    def read_new(self, hj):
+        """read_all と同じ答え。前に写した時から会社の行も手元の紙も変わっていない物だけは、本文を引かず、手元の紙の文を使う"""
+        light = self.light()
+        if light is None:
+            return self.read_all()
+        had, papers, same, ids = copied(hj), read_papers(hj)[0], [], []
+        for r in light.values():
+            k = r["key"]
+            if k and k in papers and had.get("\t".join(k)) == [*stamp(r), sha(papers[k])]:
+                same.append({**r, "text": papers[k]})
+            else:
+                ids.append(r["id"])
+        for i in range(0, len(ids), 20):                  # 引く間に閉じられた行は、もう開いていない
+            same += [r for r in self._pages(ids=ids[i:i + 20]) if r["open"]]
+        return self._sort(same)
+
     def read_all(self):
         """開いている箱と受付の全部 → ({(段, 名前): 行}, [紙に写さない行＝紙のまま の行と、飛ばす行（why つき＝odd_of）])"""
+        return self._sort(self._pages())
+
+    def _sort(self, found):
         rows, rest = {}, []
-        for r in self._pages():
+        for r in found:
             if r["stage"] == KEPT or "why" in r:
                 rest.append(r)
             else:
@@ -746,11 +846,16 @@ class Table:
     def _args(cols, teban="teban"):
         return {(teban if k == "teban" else k): v for k, v in cols.items()}
 
-    def open(self, stage, name, text, importing=False, slug=None, step=None, look=False):
+    def open(self, stage, name, text, importing=False, slug=None, step=None, look=False, row=None):
         """箱を 1 つ足す。importing＝取り込み中（状態と席を最初から付けて足す・同じ名の開いた行は置き換わる）。text が None＝「紙のまま」の行。
-        slug＝置き換える行の名／look＝閉じた行を置き換えないよう先に見る（初めて移す棚には閉じた行が無い）"""
+        slug＝置き換える行の名／look＝閉じた行を置き換えないよう先に見る（初めて移す棚には閉じた行が無い）
+        row＝置き換える今の行。会社の側で受領した受付なら、段・状態・席をそのまま守る → 足した行（社の形）"""
         started = text is not None and self._head(stage, name, text)[1]
         content, cols = self._columns(stage, name, text)
+        taken = text is not None and stage == PAPER and row and row["stage"] == BOX
+        if taken:
+            content = {**content, "stage": BOX}
+        desk = stage == PAPER and not taken
         for gen in range(1, 100):
             to = slug or self.slug(stage, name, gen)
             if look and not slug:
@@ -759,10 +864,12 @@ class Table:
                     continue                              # 前に閉じた箱の再開＝次の代へ
             args = {"shelf": self.shelf, "slug": to, "seat": self.seat, "requester": self.requester,
                     **{k: v for k, v in self._args(cols).items() if v is not None},
-                    "paper_path": f"{DESK}/{to[3:]}.md" if stage == PAPER else f"{BOXES}/{to}/status.md",
-                    "content": {**content, "evidence_at": None if stage == PAPER or text is None else f"{BOXES}/{to}/証跡/"}}
+                    "paper_path": f"{DESK}/{to[3:]}.md" if desk else f"{BOXES}/{to}/status.md",
+                    "content": {**content, "evidence_at": None if desk or text is None else f"{BOXES}/{to}/証跡/"}}
             if importing:
                 args["import"] = {"state": "実行中", "seat_id": self.seat} if started else {"state": "起案"}
+                if taken:
+                    args["import"] = {"state": row["state"], **{k: v for k, v in (("seat_id", row["seat"]), ("dispatched_at", row["cols"].get("dispatched_at"))) if v}}
             elif started and step:
                 step(self.join({"state": "起案", **self.split(stage, name, text)}))
             obj, code = self._call("open_box", args)
@@ -773,9 +880,7 @@ class Table:
                 raise Conflict("同じ名前の箱が表に在る", R_CUT)
             if code:
                 self._raise(obj, code, args)
-            if started and not importing:
-                self._start(obj["box"], cols["teban"])
-            return obj["box"]
+            return self._start(obj["box"], cols["teban"]) if started and not importing else obj["box"]
         raise ByHand("同じ名前の箱が多すぎる", R_CUT)
 
     def _start(self, box, teban=None):
@@ -784,7 +889,7 @@ class Table:
 
     def write(self, stage, name, row, text, step=None):
         """読んだ版が今の版のときだけ、本文と列を 1 回で書く。「紙のまま」の行なら箱か受付に、text が None なら「紙のまま」に変わる。
-        step＝口を 2 回撃つ手で、間に表に立つ文を先に渡す（そこで切れても、次の保存がこの PC の続きだと分かる）"""
+        step＝口を 2 回撃つ手で、間に表に立つ文を先に渡す（そこで切れても、次の保存がこの PC の続きだと分かる）→ 書いた行（社の形）"""
         start = text is not None and row["state"] == "起案" and self._head(stage, name, text)[1]
         content, cols = self._columns(stage, name, text, row["state"] == "実行中")
         old = {"title": row["cols"].get("title"), "teban": parts._teban(row["cols"]), "reply_place": row["cols"].get("reply_place"), "next": row["cols"].get("next")}
@@ -796,8 +901,7 @@ class Table:
         box = self._ok("write_box", {"box": f"{self.shelf}:{row['slug']}", "expect_version": row["version"], "seat": row["seat"] or self.seat,
                                      "content": {**content, "evidence_at": keep},
                                      **self._args({k: v for k, v in cols.items() if v != old[k]}, "to")})["box"]
-        if start:
-            self._start(box, cols["teban"])
+        return self._start(box, cols["teban"]) if start else box
 
     def close(self, row, evidence, step=None):
         """口が閉じるのは、手番が空で席の付いた箱だけ（「紙のまま」の行はそのまま閉じる）"""
@@ -989,7 +1093,7 @@ def move(hj):
             live, stay_rows = table.read_all()
             papers, kept = read_papers(hj)
             if not odd_of(stay_rows) and {k: r["text"] for k, r in live.items()} == papers and bases_of(stay_rows) == kept_slugs(kept):
-                return finish(hj, table, papers, kept)
+                return finish(hj, table, papers, kept, stay_rows if load(shared_path(hj)).get("sent") == digest_of(live, stay_rows) else [])
             if load(shared_path(hj)).get("sent") != digest_of(live, stay_rows):
                 raise ByHand("別の PC で、もう会社の表へ移してある。別の PC の保存をこの PC に取り込むと、続きから使える")
         if again:                                         # 戻した棚・途中で切れた棚・切り替えの返事だけ届かなかった棚へ置き直す: 書き始める前に、会社の行を全部見る
@@ -1017,8 +1121,9 @@ def move(hj):
         shared_set(hj, importing=turn_of(table))
         have, rest = table.read_all()
         odd, stay_rows = odd_of(rest), [r for r in rest if "why" not in r]
-        apart = lambda found: [{k: v for k, v in x.items() if Table.slug(*k) not in bases_of(odd)} for x in found]      # 飛ばす行と同じ名の紙には、触らず、送らない
-        papers, kept = apart(read_papers(hj)); skip_set(hj, [k for k in read_papers(hj)[0] if Table.slug(*k) in bases_of(odd)])
+        skips = lambda k: k not in have and Table.slug(*k) in bases_of(odd)
+        apart = lambda found: [{k: v for k, v in x.items() if not skips(k)} for x in found]      # 飛ばす行と同じ名の紙には、触らず、送らない
+        found = read_papers(hj); papers, kept = apart(found); skip_set(hj, {k: True for x in found for k in x if skips(k)})
         old = {b: r for b, r in zip(bases_of(stay_rows), sorted(stay_rows, key=lambda r: bases_of([r])))}
         refused, sent = {}, {}
 
@@ -1026,7 +1131,7 @@ def move(hj):
             row = have.get(k) or old.get(Table.slug(*k))
             slug = row and row["slug"]                    # 前の回に置けた行は、足し直さずに今の紙で置き換える
             try:
-                sent[k] = table.open(*k, t, importing=True, slug=slug, look=again)
+                sent[k] = table.open(*k, t, importing=True, slug=slug, look=again, row=have.get(k))
             except Stop as e:
                 if e.reason != R_READ:
                     raise
@@ -1035,7 +1140,7 @@ def move(hj):
 
         held = load(seen_path(hj))
         steps_set(hj, [(k, t) for k, t in papers.items() if k not in have or have[k]["text"] != t])      # 途中で切れて撃ち直した時に、自分が置いた文だと分かるように
-        own_set(hj, kept)
+        own_set(hj, dict.fromkeys(kept, True))
         need = set(kept_slugs(kept)) | {Table.slug(*k) for k in papers}
         each(lambda r: table.close(r, "（前の取り込みの残り）"),
              [(r,) for k, r in have.items() if k not in papers] + [(r,) for b, r in old.items() if b not in need])
@@ -1044,7 +1149,7 @@ def move(hj):
         try:
             each(send, [(k, t) for k, t in papers.items() if k not in have or have[k]["text"] != t])
         finally:
-            own_set(hj, refused)
+            own_set(hj, dict.fromkeys(refused, True))
         for k in papers:
             if again and "\t".join(k) in held and k not in have and Table.slug(*k) not in old:
                 say("  " + TEXT["開き直した"].format(rel=rel_of(*k)))
@@ -1059,7 +1164,7 @@ def move(hj):
         fell = [k for k, box in sent.items() if k not in refused and now.get(k) == papers[k] and box["id"] in rows
                 and rows[box["id"]]["version"] == box["version"] and rows[box["id"]].get("text") != papers[k]]
         if fell and len(fell) * 2 < len(papers):          # 置いた後に誰も書いていないのに文が違う＝社の受け方が違う 1 件。この 1 件だけ紙に残す（半分以上なら 1 件の訳ではない＝下で止まる）
-            own_set(hj, fell)
+            own_set(hj, dict.fromkeys(fell, True))
             for k in fell:
                 refused[k] = K_BACK
                 table.open(*k, None, importing=True, slug=sent[k]["slug"])
@@ -1077,15 +1182,16 @@ def move(hj):
         if table.switch(len(live) + len(stay_rows), digest) != S_TABLE:
             raise Stop("切り替わらなかった", R_CUT)
         tell(live, stay_rows)
-        return finish(hj, table, now, now_kept)
+        return finish(hj, table, now, now_kept, [r for r in stay_rows if "why" not in r])
     except (Stop, OSError, KeyError, TypeError, ValueError) as e:      # 後ろの 4 つ＝紙や控えに書けない・口の答えの形が違う
         reason = e.reason if isinstance(e, Stop) else R_CUT
         if begun and reason == R_NET:
             reason = R_CUT
         if reason:
             try:
+                same = begun and table.info() is not None and continuing(hj, table)      # 間に別の PC が始めていたら、この PC の続きとは控えない
                 table.stop(reason)
-                if begun:
+                if same:
                     shared_set(hj, importing=turn_of(table))
             except Stop:
                 pass                                      # 止まった印を社に残せないだけ。紙はそのまま動く
@@ -1149,9 +1255,11 @@ def saves_of(hj, rel):
 
 
 def later(hj, saves, base, now):
-    """now の文が、base の文より後の保存に在ると言い切れるか。now が 2 度出る・枝が分かれている・どちらかが保存に無い時は False"""
+    """now の文が、base の文より後の保存に在ると言い切れるか＝base の保存のどれかが now の保存の前に在り、now の保存より後に base の保存が 1 つも無い。
+    （2 台が同じ文をそれぞれ保存して合流すると、同じ文が 2 度出る。now より後に base が在れば、別の PC がわざと戻した物かもしれない）"""
     at, was = [c for c, x in saves if x == now], [c for c, x in saves if x == base]
-    return len(at) == 1 and bool(was) and all(git(hj, "merge-base", "--is-ancestor", c, at[0], check=False).returncode == 0 for c in was)
+    before = lambda a, b: git(hj, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+    return any(before(w, c) for w in was for c in at) and not any(before(c, w) for w in was for c in at)
 
 
 def old_blobs(hj, rel):
@@ -1179,8 +1287,33 @@ def stays_elsewhere(hj, stay_rows):
     return out
 
 
-def finish(hj, table, papers, kept):
+def kept_key(files, row):
+    """紙のまま の行 → (段, 名前)。files＝{表の名前: 鍵}（この PC の紙）。長すぎて縮めた名は、この PC に紙が無ければ元に戻せない＝表の名前のまま"""
+    base = bases_of([row])[0]
+    stage = PAPER if str(row["paper"]).startswith(DESK + "/") else BOX
+    try:
+        return files.get(base) or (stage, base if "%2A" in base else Table.name(stage, base))
+    except Stop:
+        return stage, base
+
+
+def kept_here(top, k, row):
+    """紙のまま の行の正本が、この PC の紙だと言えるか: この行を 紙のまま にしたのがこの PC か、その長い紙（表へ書けない形）をもう git で取り込んである。
+    別の PC の古い紙は、表に在った文なので、必ず書ける形"""
+    if load(seen_path(top)).get("\t".join(k) + OWN) in (True, [row["id"], row["version"]]):
+        return True
+    for rev in ("HEAD", "MERGE_HEAD"):
+        got = git(top, "ls-tree", "-z", rev, "--", rel_of(*k), check=False).stdout.split()[:3]
+        if len(got) == 3 and judge(k, git(top, "cat-file", "blob", got[2].decode()).stdout if got[1] == b"blob" else b"", got[0].startswith(b"100"))[0] is None:
+            return True
+    return False
+
+
+def finish(hj, table, papers, kept, stay_rows):
+    """stay_rows＝この PC が 紙のまま で置いた行"""
     seen_set(hj, papers.items())
+    files = {Table.slug(*k): k for k in kept}
+    own_set(hj, {files[b]: [r["id"], r["version"]] for r in stay_rows for b in bases_of([r]) if b in files})
     put_mark(hj, {"選び": MOVE, "棚": table.shelf, "持ち主": table.who, "切り替えた時": now_text(), "戻し方": "python3 scripts/honjin.py boxes-back <本陣>"},
              "箱と受付の正本を会社の表へ切り替えた")
     shared_set(hj, on=True, want=None, sent=None, notice=None, shown=None, first=None, importing=None)
@@ -1424,6 +1557,7 @@ def receive(hj, shelf=None):
         put_mark(hj, {"選び": STAY, "棚": shelf, "持ち主": table.who, "戻した時": now_text()}, "会社の中に残っていた箱と受付を、紙へ書き出した")
     else:
         seen_set(hj, got.items())
+        copied_set(hj, live, got)                         # すぐ後の保存の門が、いま写した本文を 1 件ずつ引き直さないように
         shared_set(hj, on=True, shelf=shelf, want=None, seen=None, notice=None, shown=None, first=None, moved=None, sent=None, importing=None)
         put_mark(hj, {"選び": MOVE, "棚": shelf, "持ち主": table.who, "受け取った時": now_text(), "戻し方": "python3 scripts/honjin.py boxes-back <本陣>"},
                  "箱と受付を会社の表から受け取った")
@@ -1510,7 +1644,8 @@ def pull(hj):
             live_table(hj)                                # いつもの断りを言う
     else:
         table = live_table(hj, also=(S_BACK,))
-    live, stay_rows = table.read_all()
+    live, stay_rows = table.read_new(hj)
+    every = live
     if paper:
         paper = state
         fresh = set(unseen(hj, live, continuing(hj, table))[0])
@@ -1529,9 +1664,14 @@ def pull(hj):
         say(f"  {how}: {rel_of(*k)}")
     seen_set(hj, [(k, r["text"]) for k, r in live.items() if k in paper_files(hj) and k not in left])      # 触らなかった紙は、表の最新をまだ見ていない
     now = read_papers(hj)[0]
-    skip_set(hj, [k for k, r in live.items() if "\t".join(k) + SKIP in old and now.get(k) != r["text"]])      # 混ぜた紙が会社へ届くのは、次の保存
+    copied_set(hj, every, now)
+    skip_set(hj, {k: sha(now[k]) for k, r in live.items() if "\t".join(k) + SKIP in old and k in now and now[k] != r["text"]})      # 混ぜた紙が会社へ届くのは、次の保存
     if not paper:
-        shared_set(hj, on=True)
+        shared_set(hj, on=True, want=None)
+        files = {Table.slug(*k): k for k in paper_files(hj)}
+        for k, r in sorted(((kept_key(files, r), r) for r in stay_rows if "why" not in r), key=lambda x: x[0]):
+            if not kept_here(hj, k, r):
+                say(TEXT["別のPCの紙"].format(rel=rel_of(*k)))
     seen, stays = load(seen_path(hj)), bases_of(stay_rows)
     for k in [] if paper else gone:
         if "\t".join(k) in seen and Table.slug(*k) not in stays:
@@ -1621,8 +1761,9 @@ def back(hj):
     live, stays = table.read_all()
     tell(live, stays)
     todo, _, left = plan_pull(hj, live)
-    if left:                                              # 会社の中の文を紙に出せないまま「戻した」と言わない
-        raise Stop(f"表へ書けない形の紙が {len(left)} 件在るので、戻していない（何も変えていない）: {'・'.join(rel_of(*k) for k in sorted(left))}。紙を直し、pull-boxes で会社の最新と揃えて保存してから、もう一度撃つ")
+    hurt = sorted(left & paper_files(hj).keys())          # 残りは、別の紙と名前が重なって出せない物＝その 1 件だけ飛ばす
+    if hurt:                                              # 会社の中の文を紙に出せないまま「戻した」と言わない
+        raise Stop(f"会社へ移せない形の紙が {len(hurt)} 件在るので、戻していない（何も変えていない）: {'・'.join(rel_of(*k) for k in hurt)}。紙を直し、pull-boxes で会社の最新と揃えて保存してから、もう一度撃つ")
     bad = [rel_of(*k) for k, _, _, how in todo if how == "ぶつかる"]
     if bad:
         raise Stop(f"この PC の直しと表の直しがぶつかる紙が {len(bad)} 件在る（例 {bad[0]}）。先に pull-boxes で揃えてから撃つ。何も変えていない")
@@ -1633,10 +1774,12 @@ def back(hj):
         write_paper(hj, path, text)
     want = {k: r["text"] for k, r in live.items()}
     want.update({k: text for k, _, text, how in todo if how == "混ぜる"})
-    now, (again, rest), closed = read_papers(hj)[0], table.read_all(), table.read_closed()
-    if any(now.get(k) != t for k, t in want.items() if k in now) or {k: r["text"] for k, r in again.items()} != {k: r["text"] for k, r in live.items()}:
+    now, again, closed = read_papers(hj)[0], table.light(), table.read_closed()
+    if again is None:
+        got, rest = table.read_all(); again = {r["slug"]: r for r in [*got.values(), *rest]}
+    if any(now.get(k) != t for k, t in want.items() if k in now) or {n: stamp(r) for n, r in again.items()} != {r["slug"]: stamp(r) for r in [*live.values(), *stays]}:
         raise Stop("書き戻す間に紙か表が変わった。もう一度撃つ（正本はまだ会社の表）")
-    seen_set(hj, [(k, r["text"]) for k, r in live.items() if writable(*k)])      # 比べ終えた＝紙に出したか混ぜた。移し直す時に、まだ見ていない文と見分ける
+    seen_set(hj, [(k, r["text"]) for k, r in live.items() if writable(*k) and k not in left])      # 比べ終えた＝紙に出したか混ぜた。移し直す時に、まだ見ていない文と見分ける
     if table.row["state"] != S_BACK:
         table.back()
     done = [os.path.relpath(p, hj).replace(os.sep, "/") for _, p, _, how in todo if how in ("足す", "替える")]
@@ -1644,13 +1787,13 @@ def back(hj):
     shared_set(hj, on=None, want=None, seen=None, notice=None, shown=None, first=None, moved=None, sent=None, importing=None)
     put_mark(hj, {"選び": STAY, "棚": table.shelf, "持ち主": table.who, "戻した時": now_text()}, "箱と受付の正本を紙へ戻した", done)
     say(TEXT["戻した"].format(n=n))
-    names = [rel_of(*k) for k in sorted(live) if not writable(*k)]
+    names = [rel_of(*k) for k in sorted(live) if not writable(*k) or k in left]
     if names:
-        say(f"  ⚠️ {len(names)} 件は、このパソコンに出せていない: {'・'.join(names)}（会社の中には在る。このパソコンでは使えない字が名前に在るため。その名前を変えるのは、使えるパソコンで）")
+        say(f"  ⚠️ {len(names)} 件は、このパソコンに出せていない: {'・'.join(names)}（会社の中には在る。このパソコンでは使えない字が名前に在るか、別の紙と同じ名前になるため。その名前を変えるのは、使えるパソコンで）")
     other = stays_elsewhere(hj, stays)
     if other:
         say(f"  ⚠️ {len(other)} 件は、別のパソコンの紙だけに在る記録なので、ここへは戻せない（会社の中には、在った印だけが残っている。同じ名の紙がこのパソコンに在れば、古いかもしれない）: {'・'.join(n for n, _ in other)}")
-    return after_back(hj, table, table.row, again, rest, closed)
+    return after_back(hj, table, table.row, live, stays, closed)
 
 
 # ---------------------------------------------------------------- 紙へ戻した後に、会社の中の分を消す
@@ -1899,6 +2042,20 @@ def torn(k, row, text):
     return any(was and not now for was, now in zip(held(row), held(new)))
 
 
+def unchanged(top, table, want):
+    """この保存の紙のうち、会社の行がもう同じ文だと言い切れる物（写したばかりの紙の保存）。1 件ずつ本文を引く代わりに、軽い一覧を 1 回だけ引く＝2 件までは引いた方が早い"""
+    had = copied(top)
+    maybe = {k: had["\t".join(k)] for k, v in want.items() if v and v[0] is not None and had.get("\t".join(k), [None])[-1] == sha(v[0])}
+    light = table.light() if len(maybe) > 2 else None
+    if light is None:
+        return set()
+    now = {}
+    for r in light.values():
+        if r["key"]:
+            now.setdefault(r["key"], []).append(stamp(r))
+    return {k for k, h in maybe.items() if now.get(k) == [h[:-1]]}
+
+
 def gate(top):
     mark = mark_of(top)
     if not switched(mark):
@@ -1910,7 +2067,7 @@ def gate(top):
             pass
         return 0
     if not load(shared_path(top)).get("on"):
-        shared_set(top, on=True)
+        shared_set(top, on=True, want=None)               # 別の PC が移し終えた＝「移す」と頼まれた分は済んだ
     try:
         notice(top, sys.stderr)                           # 人が見ていない間に移した時の知らせ
     except (Stop, OSError):
@@ -1923,15 +2080,22 @@ def gate(top):
             raise Stop(f"ぶつかった所（<<<<<<< と >>>>>>>）が残っている: {rel_of(*k)}")
     table = live_table(top)
     # 先に全部を確かめ、1 件でも表が先に進んでいれば 1 件も書かない
-    todo, ahead, reopened, held, broken = [], [], [], load(seen_path(top)), []
+    todo, ahead, reopened, away, held, broken = [], [], [], [], load(seen_path(top)), []
+    same = unchanged(top, table, want)
+    seen_set(top, [(k, want[k][0]) for k in same])
     for k, v in want.items():
+        if k in same:
+            continue
         row = table.find(*k)
         if row and "why" in row:                          # この 1 件だけ、会社へは書かない（保存は止めない）
-            skip_set(top, [k])
+            skip_set(top, {k: True})
             print(TEXT["飛ばした"].format(name=row["slug"], why=row["why"]) + "\n" + TEXT["飛ばした物の抜け方"], file=sys.stderr); continue
         if row and row["stage"] == KEPT:                  # 正本は紙＝比べる中身は表に無い
+            here = kept_here(top, k, row)
             if v is None or v[0] is not None:
-                todo.append((k, row, v))
+                (todo if here else away).append((k, row, v))
+            elif not here:                                # この紙も表へ書けない形＝表は変わらない
+                print(TEXT["別のPCの紙"].format(rel=rel_of(*k)), file=sys.stderr)
             continue
         known = row and sha(row["text"]) in bases(top, k)
         if row is None:
@@ -1945,25 +2109,29 @@ def gate(top):
                 broken.append(rel_of(*k))
         else:
             seen_set(top, [(k, v[0])])
+    if away:
+        raise Stop(TEXT["別のPCの紙で止めた"].format(rels="・".join(sorted(rel_of(*k) for k, _, _ in away))))
     if ahead:
         raise Conflict("会社の表の方が新しい: " + "・".join(rel_of(*k) for k, _, _ in ahead)
                        + "。先に `python3 scripts/honjin.py pull-boxes <本陣>` で最新を紙へ写し、直しを確かめてから保存する")
     if broken:
         raise Stop(TEXT["節が崩れた"].format(names="・".join(broken)))
+    for k, (row, text) in late(top, table, want).items():
+        todo.append((k, row, (text, None))); print(TEXT["遅れて届けた"].format(rel=rel_of(*k)), file=sys.stderr)
     last = {k: last_paper(top, k, all_paths) for k, _, v in todo if v is None}
     done = 0
     for k, row, v in todo:
         try:
             if v is None:
                 close_row(top, table, k, row, *last[k])
-                text = None
+                text = own = None
             else:
-                text = put_row(table, k, row, *v, step=lambda t, k=k: step_set(top, k, t))
+                text, own = put_row(table, k, row, *v, step=lambda t, k=k: step_set(top, k, t))
         except Stop as e:
             raise Stop(f"{rel_of(*k)}: {e}（この保存の {len(todo)} 件のうち、表に書けたのは {done} 件。もう一度保存すると続きから書く）")
         seen_set(top, [(k, text)])
-        if v is not None and text is None:
-            own_set(top, [k])
+        if own:
+            own_set(top, {k: own})
         done += 1
         if k in reopened:
             print(TEXT["開き直した"].format(rel=rel_of(*k)), file=sys.stderr)
@@ -2010,22 +2178,22 @@ def close_row(top, table, k, row, raw, note):
 
 
 def put_row(table, k, row, text, why, step=None):
-    """表へ 1 件書く → 表に書けた本文（紙に残したなら None）"""
+    """表へ 1 件書く → (表に書けた本文, None) か、紙に残したなら (None, 紙のまま にした行の [id, 版])"""
     if text is not None:
         try:
             table.write(*k, row, text, step) if row else table.open(*k, text, step=step)
-            return text
+            return text, None
         except Stop as e:
             if e.reason != R_READ:
                 raise
             why = K_RULE
     # この紙は表へ書けない形＝この 1 件だけ正本を紙に戻す
     if row is None:
-        table.open(*k, None)
+        row = table.open(*k, None)
     elif row["stage"] != KEPT:
-        table.write(*k, row, None)
+        row = table.write(*k, row, None)
     print(f"ℹ️ 会社の表へは書かず、紙に残した: {rel_of(*k)}（{why}）", file=sys.stderr)
-    return None
+    return None, [row["id"], row["version"]]
 
 
 def run_gate(top):

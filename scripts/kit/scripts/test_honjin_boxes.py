@@ -79,6 +79,10 @@ def answer(db, tool, a):
                 return refused(No("OPS_BOX_SHELF_NOT_YET_OPEN"))
             if fault["kind"] == "化ける":
                 a["content"]["now_text" if a["content"]["stage"] == "箱" else "requirements"] += "x"
+            if fault["kind"] == "間に始める":              # この口が切れ、その間に別の PC が同じ棚の取り込みを始めた
+                for x in db["shelves"].values():
+                    x.update(回=x.get("回", 0) + 1, state="取り込み中")
+                return {"status": 503, "text": "upstream", "error": True}
             if fault["kind"] == "返事だけ消える":
                 rules(db, tool, a)
                 return {"status": 504, "text": "timeout", "error": True}
@@ -104,6 +108,7 @@ def refused(e):
 # 社（JavaScript の trim）が空白と数える字。Python の strip とは 6 字違う（\ufeff は社だけ・\x1c〜\x1f と \x85 は Python だけ）
 JS_BLANK = "\t\n\v\f\r \u00a0\u1680" + "".join(map(chr, range(0x2000, 0x200b))) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
 SHELF_RX, SEAT_RX, OPEN = r"honjin-[0-9a-f]{16}", r"[0-9a-f]{8}", ("起案", "実行中")
+SHUT = ("完了", "吸収済")
 size = lambda v: len(v.encode("utf-16-le")) // 2           # 社の字数（絵文字は 2）
 
 
@@ -220,7 +225,7 @@ def shelf_rules(db, a):
     return {"shelf": view(k, s)}
 
 
-KEYS = {"list_boxes": ((), ("box", "shelf", "export", "stage", "state", "limit", "cursor")),
+KEYS = {"list_boxes": ((), ("box", "shelf", "export", "stage", "state", "limit", "cursor", "versions", "ids")),
         "open_box": (("shelf", "slug", "title", "paper_path", "seat"), ("content", "teban", "next", "reply_place", "requester", "import")),
         "write_box": (("box", "expect_version", "seat"), ("content", "to", "next", "reply_place", "title")),
         "hand_off": (("box", "expect_version", "to", "seat"), ("reply_place", "dispatch", "requester", "note")),
@@ -254,16 +259,29 @@ def box_rules(db, tool, a):
     columns(a)
     show = lambda b: {"n": None, "closed_at": None, **{k: v for k, v in b.items() if k not in ("content", "evidence")}}
     writable = lambda k: owns(db, shelves[k]) and shelves[k]["state"] in ("取り込み中", "表")
+    if tool == "list_boxes" and (a.get("versions") or "ids" in a) and (db.get("古い社") or a.get("versions") and set(a) - {"shelf", "versions", "state", "limit", "cursor"} or "ids" in a and (not a.get("export") or not 1 <= len(a["ids"]) <= 50)):
+        raise No("OPS_BOX_INVALID", "versions・ids")
     if tool == "list_boxes" and "box" not in a:
-        if "shelf" not in a or not 1 <= a.get("limit", 50) <= 200 or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", a.get("cursor", str(uuid.UUID(int=0)))):
+        if "shelf" not in a or not 1 <= a.get("limit", 50) <= (2000 if a.get("versions") else 200) or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", a.get("cursor", str(uuid.UUID(int=0)))):
             raise No("OPS_BOX_INVALID", "一覧の条件")
         if hidden(db, a["shelf"]):                        # 棚の口と違い、箱の口は「箱が無い」と同じ code で断る
             raise No("OPS_BOX_NOT_FOUND")
         body, limit = a.get("export"), a.get("limit", 50)
+        db.setdefault("読んだ", []).append("軽い" if a.get("versions") else "名指し" if "ids" in a else "全部")
         # 紙のまま は、棚の全部を本文つきで引く時だけ。本文も段も求めない一覧には、受付も出ない
-        out = lambda stage: stage == "紙のまま" and (not body or "stage" in a or db.get("紙のままを返さない")) or stage != a.get("stage", stage) or stage == "紙" and not body and "stage" not in a
-        rows = sorted((b for b in boxes if b["shelf"] == a["shelf"] and b["state"] in a.get("state", OPEN) and not out(b["content"]["stage"]) and b["id"] > a.get("cursor", "")), key=lambda b: b["id"])
+        out = lambda stage: False if a.get("versions") else stage == "紙のまま" and (not body or "stage" in a or db.get("紙のままを返さない")) or stage != a.get("stage", stage) or stage == "紙" and not body and "stage" not in a
+        if db.get("間") and db["読んだ"][-1] == ("軽い" if db["読んだ"][0] == "全部" else "名指し"):      # この口の直前に、別の PC が書いた
+            x = next(x for x in boxes if x["slug"] == "2000-01-02-b"); x["version"] += 1
+            if db.pop("間") == "書き替え":
+                x["content"]["now_text"] += "間の直し\n"
+            else:
+                x["state"] = "完了"
+        rows = sorted((b for b in boxes if b["shelf"] == a["shelf"] and b["state"] in a.get("state", SHUT + OPEN if "ids" in a else OPEN) and b["id"] in a.get("ids", [b["id"]]) and not out(b["content"]["stage"]) and b["id"] > a.get("cursor", "")), key=lambda b: b["id"])
         page = rows[:limit]
+        if a.get("versions"):
+            return {"boxes": [{**{k: b[k] for k in ("id", "slug", "state", "version", "updated_at")}, "stage": b["content"]["stage"], "body_sha": hashlib.sha256((b["content"]["requirements"] + b["content"]["now_text"]).encode()).hexdigest()} for b in page],
+                    "next_cursor": page[-1]["id"] if len(rows) > limit else None}
+        db["本文を引いた"] = db.get("本文を引いた", 0) + (len(page) if body else 0)
         return {"boxes": [{**show(b), **({"stage": b["content"]["stage"], "content": b["content"]} if body else {})} for b in page], "next_cursor": page[-1]["id"] if len(rows) > limit else None}
     if tool == "open_box":
         k, slug, imp, c = a["shelf"], a["slug"], a.get("import"), a.get("content")
@@ -313,6 +331,7 @@ def box_rules(db, tool, a):
     if not b:
         raise No("OPS_BOX_NOT_FOUND")
     if tool == "list_boxes":
+        db["本文を引いた"] = db.get("本文を引いた", 0) + bool(a.get("export"))
         return {"box": show(b), **({"content": b["content"]} if a.get("export") else {}), "events": []}
     if not writable(b["shelf"]):
         raise No("OPS_BOX_NOT_YOURS")
@@ -1554,6 +1573,25 @@ def 題の両端の見えない字では断らない(t):
     assert h.save().returncode == 0 and h.tool("boxes-move").returncode == 0; _画面の手だけで消せる(h, {})
 
 
+def 会社の中で書き足した分は紙のままに変わっても残る(t):
+    """紙のまま の行は何も持てない。書き足しは、先に紙へ写っていなければ行を替えずに止まり、写っていれば紙に残る（保存で長くなった・移し直しで社に断られた）"""
+    import honjin_boxes as b
+    for name in ("長い", "断られる"):
+        h = Hon(os.path.join(t, name)); assert h.tool("boxes-move").returncode == 0; adds = _受付に書き足す(h); h.db(refuse="社だけが断る字"); was = h.db()["boxes"]
+        slug, words = next(iter(adds.items())); rel = b.rel_of("紙", b.Table.name("紙", "受付-" + slug)); more = LONG if name == "長い" else "社だけが断る字\n"
+        grow = lambda: h.put(rel, h.get(rel).replace("\n", "\n" + more, 1))
+        if name == "長い":                                 # まだ写していない紙では、行を替えない
+            old = h.get(rel); grow(); p = h.save(); assert p.returncode and "会社の表の方が新しい: " + rel in p.err and h.db()["boxes"] == was, p.err
+            h.put(rel, old); h.git("add", "--", rel); p = h.tool("pull-boxes"); assert p.returncode == 0, p.out
+        else:
+            assert h.tool("boxes-back").returncode == 0
+        grow(); p = h.save(); assert p.returncode == 0, p.err
+        if name == "断られる":
+            p = h.tool("boxes-move"); assert p.returncode == 0, p.out
+        live = [x for x in h.db()["boxes"] if x["state"] in OPEN and x["slug"].startswith("受付-" + slug)]
+        assert [x["content"]["stage"] for x in live] == ["紙のまま"] and all(w in h.get(rel) for w in words) and h.git("status", "--porcelain", "--", rel).out == "", (live, h.get(rel)[-600:])
+
+
 def 二台の片方で消す(t):
     """同じ会員の 2 台（HOME も機体の名も別・片方は写し、片方は受け取った本陣）。1 台で消した後、もう 1 台は紙の形に戻って続けられる"""
     say = "会社の中の分は消されました。このパソコンの記録はそのままです"; r1 = "08プロジェクト/2000-01-01-が/status.md"
@@ -1806,6 +1844,186 @@ def 別のPCの紙が正本の記録は移し直しで止まる(t):
     p = a.tool("boxes-move"); assert p.returncode == 0, p.out      # その PC の保存を取り込んだ後は通る
 
 
+LONG, AWAY = "長" * 500_100, "正本は別の PC の紙"
+
+
+def _片付け(h, rel):
+    os.makedirs(h.path("09アーカイブ/案件"), exist_ok=True); d = os.path.dirname(rel); os.replace(h.path(d), h.path("09アーカイブ/案件/" + d.split("/")[1])); return h.save()
+
+
+def 別のPCの紙が正本の箱を古い紙で上書きしない(t):
+    """1 台目で 紙のまま に変わった箱を、2 台目が 直す・片付ける・同じ名で新しく作る。git で写しただけの PC も、前に取り込んだ PC も止まる"""
+    手 = {"直す": lambda b: (b.put(B2, BODY("二台目の文", "下の行")), b.save())[1], "片付ける": lambda b: _片付け(b, B2), "作る": lambda b: (b.put(N2, paper("n", "起案", "二台目が作った\n")), b.save())[1]}
+    for i, (seen, (how, do)) in enumerate((x, y) for x in (False, True) for y in 手.items()):
+        d = os.path.join(t, str(i)); rel = N2 if how == "作る" else B2
+        if seen:
+            a, b = _二台(d)
+        else:
+            a = Hon(d); a.put(B2, BODY("上の行", "下の行")); a.save(); assert a.tool("boxes-move").returncode == 0; b = Hon(d, "b", clone=a)
+        a.put(rel, paper("x", body=LONG)); assert a.save().returncode == 0; was = a.db()["boxes"]
+        p = b.tool("pull-boxes") if seen else None; assert not p or p.returncode == 0 and p.out.count(AWAY) == 1 and f"{AWAY}: {rel}" in p.out, p.out
+        p = do(b); assert p.returncode and AWAY in p.err and rel in p.err and b.db()["boxes"] == was, (seen, how, p.err)
+        # 1 台目が縮めて保存すると、2 台目でふつうに使える
+        a.put(rel, paper("x", "起案", "一台目が短くした\n")); p = a.save(); assert p.returncode == 0, p.err
+        b.git("reset", "-q", "--hard", "HEAD")
+        if how == "作る" and os.path.exists(b.path(rel)):
+            os.unlink(b.path(rel))
+        p = b.tool("pull-boxes"); assert p.returncode == 0 and AWAY not in p.out and "一台目が短くした" in b.get(rel), p.out
+        b.put(rel, paper("x", "起案", "二台目が続けた\n")); p = b.save(); assert p.returncode == 0 and "二台目が続けた" in 開いた文(b)[rel.split("/")[1]], p.err
+
+
+def 長い紙をgitで取り込んだPCは止めない(t):
+    """取り込んだ後に 1 台目がもう 1 度直していても、どの手でも 1 台目の文は 1 台目の紙に残る"""
+    for how in ("縮める", "長いまま", "片付ける"):
+        a, b = _二台(os.path.join(t, how)); a.put(B2, paper("b", body=LONG)); assert a.save().returncode == 0
+        b.git("fetch", "-q", a.hj, "HEAD"); b.git("reset", "-q", "--hard", "FETCH_HEAD"); p = b.tool("pull-boxes"); assert p.returncode == 0 and AWAY not in p.out, p.out
+        a.put(B2, paper("b", body=LONG + "一台目の続き\n")); assert a.save().returncode == 0; mine, was = a.get(B2), a.db()["boxes"]
+        if how != "片付ける":
+            b.put(B2, paper("b", body="二台目の文\n" if how == "縮める" else LONG + "二台目の続き\n"))
+        p = b.save() if how != "片付ける" else _片付け(b, B2); assert p.returncode == 0 and AWAY not in p.err, p.err
+        a.put(B2, paper("b", "実行中", "一台目が短くした\n") if how == "片付ける" else mine + "さらに\n"); p = a.save()
+        if how == "縮める":
+            assert p.returncode and "会社の表の方が新しい" in p.err and "二台目の文" in 開いた文(a)["2000-01-02-b"] and a.get(B2) == mine + "さらに\n", p.err
+        elif how == "長いまま":
+            assert p.returncode == 0 and a.db()["boxes"] == was and a.get(B2) == mine + "さらに\n" and "二台目の続き" in b.get(B2), p.err
+        else:
+            assert p.returncode == 0 and "一台目が短くした" in 開いた文(a)["2000-01-02-b%232"], p.err
+
+
+def 紙に残したPCは何度でも直せる(t):
+    """長い紙・社だけが断る紙・移す前から長く、まだ保存していない紙。どれも同じ PC なら、直す・また長くする・縮める・片付ける が止まらない"""
+    for i, bad in enumerate((LONG, "社だけが断る字\n")):
+        a = Hon(os.path.join(t, str(i))); a.db(refuse="社だけが断る字")
+        if i:                                             # 移す時にもう断られる
+            a.put(B2, paper("b", "起案", bad)); a.save()
+        assert a.tool("boxes-move").returncode == 0
+        for n in range(3):
+            a.put(B2, paper("b", "起案", bad + f"{n}\n")); p = a.save(); assert p.returncode == 0 and AWAY not in p.err, p.err
+            p = a.tool("pull-boxes"); assert p.returncode == 0 and AWAY not in p.out, p.out
+            if n != 1:                                    # 2 度目は縮めずに、もう一度直す
+                a.put(B2, paper("b", "起案", f"短くした {n}\n")); p = a.save(); assert p.returncode == 0 and f"短くした {n}" in 開いた文(a)["2000-01-02-b"], p.err
+        a.put(B2, paper("b", "起案", bad)); assert a.save().returncode == 0; p = _片付け(a, B2); assert p.returncode == 0 and "2000-01-02-b" not in 開いた文(a), p.err
+    a = Hon(os.path.join(t, "未保存")); a.put(B2, paper("b", "起案", LONG)); p = a.tool("boxes-move"); assert p.returncode == 0, p.out
+    a.put(B2, paper("b", "起案", "短くした\n")); p = a.save(); assert p.returncode == 0 and "短くした" in 開いた文(a)["2000-01-02-b"], p.err
+
+
+def 紙のままにしたPCがもう無い時に続けられる(t):
+    """止めた文のとおりに、戻す → 名前を変えて保存 → 移し直す"""
+    a, b = _二台(t); a.put(B2, paper("b", body=LONG)); assert a.save().returncode == 0
+    b.put(B2, BODY("二台目の文", "下の行")); assert b.save().returncode; p = b.tool("boxes-back"); assert p.returncode == 0, p.out
+    os.replace(b.path(os.path.dirname(B2)), b.path("08プロジェクト/2000-01-02-b2")); assert b.save().returncode == 0; p = b.tool("boxes-move")
+    now = 開いた文(b); assert p.returncode == 0 and "二台目の文" in now["2000-01-02-b2"] and "2000-01-02-b" not in now, p.out
+    b.put(B2.replace("-b/", "-b2/"), paper("b", "起案", "続けた\n")); p = b.save(); assert p.returncode == 0, p.err
+
+
+def 同じ文をそれぞれ保存して合流しても移し直せる(t):
+    """2 台が同じ文をそれぞれ取り込んで保存し、git で合流すると、同じ文が保存に 2 度出る"""
+    a, b = _二台(t); a.put(B2, BODY("会社の 1", "下の行")); assert a.save().returncode == 0 and b.tool("pull-boxes").returncode == 0 and b.save().returncode == 0
+    a.put(B2, BODY("会社の 2", "下の行")); assert a.save().returncode == 0 and a.tool("boxes-back").returncode == 0; a.put(B2, BODY("戻した後の文", "下の行")); assert a.save().returncode == 0
+    b.git("fetch", "-q", a.hj, "HEAD"); p = b.git("merge", "-q", "--no-edit", "FETCH_HEAD", check=False)
+    if p.returncode:                                      # 同じ所の直しは git でもぶつかる: 1 台目の紙を採る
+        b.git("checkout", "--theirs", "--", B2); b.git("add", "--", B2); b.git("commit", "-q", "--no-edit")
+    assert b.get(B2) == a.get(B2) and "会社の 2" in 開いた文(b)["2000-01-02-b"]; _移せる(b, "戻した後の文")
+
+
+def 間に別のPCが始めた取り込みは続きと数えない(t):
+    """2 台が同時に移し、2 台目が途中で切れる。間に 1 台目が置いた文を、2 台目が自分の続きとして上書きしない"""
+    a, b = _二台(t); assert a.tool("boxes-back").returncode == b.tool("boxes-back").returncode == 0
+    a.put(B2, BODY("一台目の文", "下の行")); a.save(); b.put(B2, BODY("上の行", "二台目の文")); b.save()
+    b.db(fault={"on": "open_box", "kind": "間に始める", "skip": 0}); p = b.tool("boxes-move"); b.db(fault=None); assert p.returncode == 1, p.out
+    d = b.db(); row = next(x for x in d["boxes"] if x["slug"] == "2000-01-02-b"); row["content"] = Table.split("箱", "2000-01-02-b", a.get(B2))["content"] | {"evidence_at": None}; row["version"] += 1; b.db(**d)
+    was = b.db()["boxes"]; p = b.tool("boxes-move"); assert p.returncode == 1 and "まだ見ていない文が 1 件" in p.out and B2 in p.out and b.db()["boxes"] == was, p.out
+
+
+def 移し終えた印を受け取ったら移す頼みを下ろす(t):
+    a, b = _二台(t); assert a.tool("boxes-back").returncode == b.tool("boxes-back").returncode == 0
+    b.put(B2, BODY("上の行", "二台目の文")); b.save(); assert b.tool("boxes-move").returncode == 0; mark = b.get("08プロジェクト/.本文は社の表.json")
+    assert a.tool("boxes-move").returncode == 1 and a.note()["want"]
+    a.put("08プロジェクト/.本文は社の表.json", mark); p = a.gate(); assert p.returncode == 0 and a.note()["on"] and "want" not in a.note(), p.err
+
+
+def _数(h, *a, save=False):
+    """道具（か保存）を 1 回撃つ間に、本文を引いた箱の数と、一覧の引き方 → (結果, 数, 引き方)"""
+    h.db(**{"本文を引いた": 0, "読んだ": []}); p = h.save() if save else h.tool(*a); d = h.db(); return p, d["本文を引いた"], d["読んだ"]
+
+
+def _箱を足す(h, n):
+    for i in range(n):
+        h.put(f"08プロジェクト/2000-06-0{i + 1}-x/status.md", paper(f"x{i}", "起案", f"本文 {i}\n"))
+    assert h.save().returncode == 0
+
+
+CASH = ".git/honjin-boxes-copied.json"
+
+
+def 変わっていない本文は取り込みで引かない(t):
+    a, b = _二台(t); _箱を足す(a, 5); assert b.tool("pull-boxes").returncode == 0; was = b.papers()
+    p, n, how = _数(b, "pull-boxes"); assert p.returncode == 0 and n == 0 and how == ["軽い"] and b.papers() == was and "変わった紙 0 件" in p.out, (n, how, p.out)
+    a.put(B2, BODY("一台目の文", "下の行")); a.save(); p, n, how = _数(b, "pull-boxes"); assert p.returncode == 0 and n == 1 and how == ["軽い", "名指し"] and b.get(B2) == a.get(B2) and b.save().returncode == 0, (n, how, p.out)
+    # 手元で直した紙は、会社の行が同じでも引いて比べる（直しは残る）。混ぜる・ぶつかる・手元に無い・閉じた も今までどおり
+    b.put(B2, BODY("二台目の文", "下の行")); p, n, _ = _数(b, "pull-boxes"); assert p.returncode == 0 and n == 1 and b.get(B2) == BODY("二台目の文", "下の行"), p.out
+    a.put(B2, BODY("一台目の文", "一台目の次")); a.save(); assert b.tool("pull-boxes").returncode == 0 and b.get(B2) == BODY("二台目の文", "一台目の次") and b.save().returncode == 0
+    r = "08プロジェクト/2000-06-01-x/status.md"; b.git("checkout", "-q", "--", "08プロジェクト/2000-06-03-x"); text = b.get(r); os.unlink(b.path(r)); p, n, _ = _数(b, "pull-boxes"); assert p.returncode == 0 and n >= 1, p.out
+    b.put(r, text); assert _片付け(a, "08プロジェクト/2000-06-02-x/status.md").returncode == 0; p = b.tool("pull-boxes"); assert "表では閉じている（紙は触らない）: 08プロジェクト/2000-06-02-x/status.md" in p.out, p.out
+
+
+def 控えが1つでも違えば本文を引く(t):
+    """行の id・版・時刻・本文の指紋・紙の指紋・道具の指紋・控えが無い・壊れている"""
+    a, b = _二台(t); key = "箱\t2000-01-02-b"; whole = len(a.live())
+    with open(b.path(CASH), encoding="utf-8") as f:
+        good = json.load(f)
+    assert len(good["行"][key]) == 5 and _数(b, "pull-boxes")[1] == 0
+    def 引く(text, n):
+        with open(b.path(CASH), "w", encoding="utf-8") as f:
+            f.write(text)
+        p, got, _ = _数(b, "pull-boxes"); assert p.returncode == 0 and got == n, (text[:80], got, n, p.out); assert _数(b, "pull-boxes")[1] == 0      # 引いた後は、また引かない
+    for i in range(5):
+        d = json.loads(json.dumps(good)); d["行"][key][i] = 99 if i == 1 else "違う"; 引く(json.dumps(d), 1)
+    引く(json.dumps({**good, "器": "違う"}), whole); 引く("{", whole); 引く("[]", whole); os.unlink(b.path(CASH)); assert _数(b, "pull-boxes")[1] == whole
+    # 版が動かずに本文だけが変わっても見つける
+    d = b.db(); next(x for x in d["boxes"] if x["slug"] == "2000-01-02-b")["content"]["now_text"] += "版の動かない直し\n"; b.db(**d); assert b.tool("pull-boxes").returncode == 0 and "版の動かない直し" in b.get(B2)
+
+
+def 軽い一覧の無い社では全部を引く(t):
+    a, b = _二台(t); a.put(B2, BODY("一台目の文", "下の行")); a.save(); b.db(**{"古い社": True})
+    p, n, how = _数(b, "pull-boxes"); assert p.returncode == 0 and how == ["全部"] and n == len(a.live()) and b.get(B2) == a.get(B2), (how, p.out)
+    c = Hon(t, "c", bare=True); assert c.tool("boxes-receive").returncode == 0 and c.get(B2) == a.get(B2)
+    p = b.tool("boxes-back"); assert p.returncode == 0, p.out
+    a, b = _二台(os.path.join(t, "断り")); was = b.papers()      # 対照: 権限の断りと不通では、全部読みに替えず止まる
+    for kind in ("権限", "届かない"):
+        b.db(fault={"on": "list_boxes", "kind": kind}); p, n, how = _数(b, "pull-boxes"); assert p.returncode == 1 and how == [] and b.papers() == was and b.db()["calls"][-1] == "list_boxes", p.out
+
+
+def 受け取った直後の保存は1件ずつ引き直さない(t):
+    a = Hon(t); _箱を足す(a, 6); assert a.tool("boxes-move").returncode == 0; n = len(a.live())
+    c = Hon(t, "c", bare=True); p, got, how = _数(c, "boxes-receive"); assert p.returncode == 0 and got == n and how == ["全部", "軽い"] and c.git("status", "--porcelain").out.strip() == "", (got, n, how, p.out)
+    # 写した紙をまとめて保存する時も同じ。1 件だけ会社が先に進んでいれば止まる
+    d = Hon(t, "d", clone=c); d.git("rm", "-q", "--cached", "-r", "08プロジェクト"); d.git("commit", "-q", "--no-verify", "-m", "載せていない形"); assert d.tool("pull-boxes").returncode == 0
+    a.put(B2, BODY("一台目の文", "下の行")); assert a.save().returncode == 0; live = a.live(); p, got, how = _数(d, save=True)
+    assert p.returncode and "会社の表の方が新しい: " + B2 in p.err and got == 1 and how == ["軽い"] and d.live() == live, (got, how, p.err)
+
+
+def 写した直後に紙のままへ変わった箱は保存の門を素通りしない(t):
+    """軽い一覧の段が 紙のまま の行には鍵が無い＝控えと比べず、その 1 件を引いて止める"""
+    a, b = _二台(t); _箱を足す(a, 5); b.git("rm", "-q", "--cached", "-r", "08プロジェクト"); b.git("commit", "-q", "--no-verify", "-m", "載せていない形"); assert b.tool("pull-boxes").returncode == 0
+    a.put(B2, paper("x", body=LONG)); assert a.save().returncode == 0; was = b.db()["boxes"]
+    p, got, how = _数(b, save=True); assert p.returncode and AWAY in p.err and B2 in p.err and got == 1 and how == ["軽い"] and b.db()["boxes"] == was, (got, how, p.err)
+
+
+def 引く間に会社が動いても古い文を写さない(t):
+    """軽い一覧の後、本文を引くまでの間に、書き替えられた・閉じられた"""
+    a, b = _二台(t); key = lambda d: next(x for x in d["boxes"] if x["slug"] == "2000-01-02-b")
+    for how in ("書き替え", "閉じる"):
+        a.put(B2, BODY("一台目 " + how, "下の行")); assert a.save().returncode == 0; b.db(間=how); p = b.tool("pull-boxes"); assert p.returncode == 0 and "間" not in b.db(), p.out
+        assert ("間の直し" in b.get(B2)) if how == "書き替え" else f"表では閉じている（紙は触らない）: {B2}" in p.out, p.out
+        a.tool("pull-boxes")
+
+
+def 戻す間に会社が動いたら戻さない(t):
+    a, b = _二台(t); p, n, how = _数(a, "boxes-back"); assert p.returncode == 0 and how == ["全部", "軽い", "全部"], how
+    a, b = _二台(os.path.join(t, "動く")); a.db(間="書き替え"); p = a.tool("boxes-back"); assert p.returncode == 1 and "紙か表が変わった" in p.out and a.mark["選び"] == "移す", p.out
+
+
 def _窓(h, *a):
     """名前の規則だけを Windows の物にして撃つ"""
     sc = os.path.join(h.os, "scripts")
@@ -2011,7 +2229,7 @@ def 口の回数は箱の数に比例しない(t):
         for k, text in ((f"2000-06-01-{i:03}", paper(f"箱{i}")) for i in range(n)):
             s = Table.split("箱", "名", text)
             d["boxes"].append({"id": "x" + k, "shelf": shelf, "slug": k, "title": s["cols"]["title"], "version": 1, "state": "実行中", "seat_id": "c" * 8, "content": {**s["content"], "evidence_at": None},
-                               "teban": None, "next": None, "reply_place": None, "dispatched_at": None})
+                               "teban": None, "next": None, "reply_place": None, "dispatched_at": None, "updated_at": "2000-02-02T00:00:00.000Z"})
         h.db(**d); h.put("08プロジェクト/.本文は社の表.json", json.dumps({"選び": "移す", "棚": shelf}))
         assert h.save().returncode == 0 and h.db()["calls"] == []
         h.put("08プロジェクト/2000-06-01-007/status.md", paper("箱7", body="直した\n")); p = h.save(); assert p.returncode == 0, p.err
@@ -2067,6 +2285,45 @@ def _戻して消せる(h):
     p = h.tool("boxes-erase", WORD(p)); assert p.returncode == 0 and h.db()["boxes"] == [], p.out
 
 
+def 飛ばしている間の直しは次の保存で会社へ届く(t):
+    """会社の側が元の文に戻れば、直した紙をもう 1 度直さなくても、別の紙の保存と一緒に送る。取り込みで混ぜた物を保存していない間は、古い紙を送らない"""
+    def one(i, how):
+        h = Hon(os.path.join(t, str(i))); r = "00朝廷/甲.md"; top = "---\ntitle: 甲\n---\n"; h.put(r, top + "上\n中\n下\n"); assert h.save().returncode == 0 and h.tool("boxes-move").returncode == 0
+        was = _行(h, "受付-甲")["content"]; _会社で(h, "受付-甲", content={"requirements": top + "あ" * 300000 + "\n", "now_text": "あ" * 300000})
+        h.put(r, top + "上 会員の直し\n中\n下\n"); p = h.save(); assert p.returncode == 0 and "会員の直し" not in _行(h, "受付-甲")["content"]["requirements"], p.err
+        _会社で(h, "受付-甲", content={**was, **({} if how == "元の文" else {"requirements": top + "上\n中\n下 会社の直し\n"})})
+        if how != "取り込まない":
+            p = h.tool("pull-boxes"); assert p.returncode == 0 and "会員の直し" in h.get(r), p.out
+        had = _行(h, "受付-甲")["version"]; h.put("00朝廷/別.md", "---\ntitle: 別\n---\n別の紙\n"); h.git("add", "--", "00朝廷/別.md"); h.git("commit", "-q", "-m", "別の紙だけ"); row = _行(h, "受付-甲"); assert _行(h, "受付-別")
+        if how == "元の文":
+            assert "会員の直し" in row["content"]["requirements"]; _通る(h)
+        else:                                             # 会社の直しは、古い紙で消えない
+            assert row["version"] == had and "会社の直し" in row["content"]["requirements"], row
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        for f in [ex.submit(one, i, x) for i, x in enumerate(("元の文", "混ぜたまま", "取り込まない"))]:
+            f.result()
+
+
+def 大小だけ違う名の箱が在っても戻せる(t):
+    """この PC で同じ名になる物だけを飛ばして、残りを戻す。飛ばした文も、手元のどこかに在る"""
+    h = Hon(t); r = "00朝廷/甲.md"; h.put(r, "---\ntitle: 甲\n---\n本文\n"); assert h.save().returncode == 0 and h.tool("boxes-move").returncode == 0
+    for s in ("ABC", "abc"):
+        _会社で(h, s, "open_box", title=s, content={"now_text": s + " の本文\n"})
+    p = h.tool("pull-boxes"); assert p.returncode == 0, p.out; h.save(); p = h.tool("boxes-back"); assert p.returncode == 0 and h.mark["選び"] != "会社の表へ移す", p.out
+    if "出せていない" in p.out:                              # 大小を見分けない卷（Mac・Windows）
+        assert "別の紙と同じ名前になる" in p.out, p.out
+    texts = [open(os.path.join(d, f), encoding="utf-8", errors="replace").read() for d, _, fs in os.walk(h.hj) if ".git" not in d.split(os.sep) for f in fs if f.endswith(".md")]
+    assert all(any(w in x for x in texts) for w in ("ABC の本文", "abc の本文")) and {"ABC", "abc"} <= {b["slug"] for b in h.db()["boxes"]}      # 出せない 1 件の文も、終わった分の置き場に出してから消すかを聞く
+
+
+def 飛ばす行と同じ名でも普通の行は閉じない(t):
+    """紙と行き来できない名の行（受付-甲%231）が並んでいても、受付-甲 は移し直しで開いたまま"""
+    h = Hon(t); h.put("00朝廷/甲.md", "---\ntitle: 甲\n---\n本文\n"); assert h.save().returncode == 0 and h.tool("boxes-move").returncode == 0
+    d = h.db(); b = next(b for b in d["boxes"] if b["slug"] == "受付-甲"); d["boxes"].append({**b, "id": str(uuid.uuid4()), "slug": "受付-甲%231"}); h.db(**d)
+    assert h.tool("boxes-back").returncode == 0; h.put("00朝廷/甲.md", "---\ntitle: 甲\n---\n本文 直し\n"); assert h.save().returncode == 0
+    p = h.tool("boxes-move"); rows = {b["slug"]: b for b in h.db()["boxes"]}; assert p.returncode == 0 and rows["受付-甲"]["state"] == "起案" and "本文 直し" in rows["受付-甲"]["content"]["requirements"] and rows["受付-甲%231"]["state"] == "起案", p.out
+
+
 def 節の題と紙の題をそろえても移せる(t):
     def one(i, how):
         h = Hon(os.path.join(t, str(i))); r = "00朝廷/甲.md"; h.put(r, "---\ntitle: 甲\n---\n本文\n"); assert h.save().returncode == 0 and h.tool("boxes-move").returncode == 0
@@ -2114,7 +2371,7 @@ def 使えない字の名でも書き出す紙は1枚(t):
     h = Hon(t); was = B.writable; B.writable = lambda s, n: not B.NG_NAME.search(n + (".md" if s == "紙" else ""))
     try:
         for name in ("相談: 料金", "相談?"):
-            box = {"id": "1", "slug": Table.slug("紙", name), "shelf": "honjin-" + "0" * 16, "version": 2, "state": "完了", "title": name, "next": "電話する"}
+            box = {"id": "1", "slug": Table.slug("紙", name), "shelf": "honjin-" + "0" * 16, "version": 2, "state": "完了", "title": name, "next": "電話する", "updated_at": "2000-02-02T00:00:00.000Z"}
             row = Table._row(box, {"stage": "箱", "requirements": f"{name} の本文\n", "now_text": "様子\n", "evidence_at": None})
             assert [len(B.write_out(h.hj, [row])) for _ in range(3)] == [1, 0, 0] and B.missing(h.hj, [row]) == [], name
     finally:
@@ -2185,7 +2442,8 @@ def 会社で受領した受付は受付の紙のまま使える(t):
         if end:
             _片付ける(h, "甲", desk=True); p = h.save(); assert p.returncode == 0 and _行(h, "受付-甲")["state"] == "完了", p.err
         else:
-            assert h.tool("boxes-back").returncode == 0; h.put(r, h.get(r) + "後\n"); assert h.save().returncode == 0; p = h.tool("boxes-move"); assert p.returncode == 0 and sum("甲" in b["slug"] for b in h.db()["boxes"]) == 1, p.out
+            assert h.tool("boxes-back").returncode == 0; h.put(r, h.get(r) + "後\n"); assert h.save().returncode == 0; p = h.tool("boxes-move"); row = _行(h, "受付-甲"); assert p.returncode == 0 and sum("甲" in b["slug"] for b in h.db()["boxes"]) == 1, p.out
+            assert (row["content"]["stage"], row["state"], row["seat_id"]) == ("箱", "実行中", "a" * 8) and row["dispatched_at"] and "後\n" in row["content"]["requirements"], row      # 受領した段と席は、移し直しても残る
         _戻して消せる(h)
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for f in [ex.submit(one, i, x) for i, x in enumerate((True, False))]:
@@ -2260,6 +2518,10 @@ def _節(text):
 
 TESTS = {f.__name__: f for f in (選ぶまで移さない, 使えない人には案内を出さない, 自動は案内を見た次の更新で移す, 返事が無ければ期限の後の更新で移る, 案内の字は知らせの文の正と同じ, 席への指示は返事を3つに分ける, 案内を1度も見ていない人は何日たっても移らない, 期限の前に断った人は何日たっても移らない, 案内を下げたら数え直す, 時計が戻った時と日付が壊れている時は移さない, 画面なしの更新では移らない, 古い器からの更新でも案内が先, まっさらな別のPCで受け取る, 断ったら移さない, 差で落ちる, 途中で切れる, 社へ届かない, 権限なし, 待っても進まない止まり方は次の更新と言わない, 次の更新で試すと言うのは本当に試す本陣だけ, まだ開いていない, 権限と不調を言い分ける, 端の字と長い証跡, 戻した後にパソコンを失くしても取り出せる, 門を通らない保存の文を控えに残す, 書き終えと閉じるを一度に保存する, 終わりの文を書けなければ閉じない, 似た名前を一緒に閉じる, 切り替えの返事だけ消える,
                                  名前の守り, 直せない紙だけ紙に残る, 空の受付でも保存が止まらない, 空の箱でも表の門が止めない, 受付の片付けが途中で切れても続けられる, 直せない紙が在って途中で切れる, 門が無ければ移さない, 移してから一巡して戻す, 会社の中の分を消す, 写しかけは残っていると言い本人がその場で消せる, 会社の側にだけ在る文は写しかけでも紙に書き出してから聞く, 会社の中で書き足した分は写しかけでも紙に書き出してから聞く, 会社の中で書き足した分はふつうの消す手でも紙に書き出してから聞く, 会社の中で書き足した分は受付の紙を直した保存でも残る, 書き足した分の節は1字も変えずに読み戻せる, 書き足しの在る開いた受付は戻して消せる, 書き足しの在る終わった受付は戻して消せる, 書き足しの在る写しかけは消せる, 会社の中で書き足した分は移し直しでも残る, 書き出せない文が在れば消す手へ進まない, 書き足した分は受付を箱に上げても残る, 本文の題だけ替わった受付も消せる, 題の両端の見えない字では断らない, 終わった分も確かめてから消す, 終わった分の数を数え切る, パソコンを失くしても終わった分を書き出せる, 紙のままの行を返さない社では移らない, 二台の片方で消す, 別のPCが移す途中で消しても相手は紙のまま続けられる, 書けなければ保存を止める, 二台の本陣, 改行がCRLFの本陣, 実物に在った手番の形, 列が正本, 口の回数は箱の数に比例しない, 棚の名は変わらない, 書きかけの紙が在れば戻さずに止まる, 別のPCが紙に残した物は戻す時に名を言う, ぶつかった時に会社の文を1枚残す, 別のPCで閉じた箱を開き直したら言う, 移し直しはまだ見ていない文を上書きしない, 戻したままの人の取り込みでは移す手を言わない, ぶつかった所が残る紙は名を全部言って移さない, 取り込みの続きでも別のPCの文は上書きしない, 戻した後の取り込みは新しい紙を古い文に戻さない, 移し直しは1台なら止めない, 移し直しは混ぜた後と受け取ったPCでも止めない, 移し直しは置く途中で切れた後でも止めない, 別のPCの紙が正本の記録は移し直しで止まる, 切り替えの返事が消えた後も別のPCの題を戻さない, 保存をgitで写した先からも移し直せる, わざと前の文へ戻した物を移し直しで消さない, 移し直しで開き直した箱の名を言う, 出せていない箱を戻す時に言う, 出せていない箱が在れば会社の分を消さない, 使えない名前の箱が会社に在れば移し直さない, 別のPCの紙だけに在る印は名を言って閉じる, 書きかけの時に取り込んでも別のPCの文を上書きしない, 書きかけでない紙の取り込みと保存は変わらない, 更新の最後につながる, 節の題と紙の題をそろえても移せる, 名が受付で始まる箱は同じ名の受付と混ざらない, 頭の無い受付に会社で手番が付いても止まらない, 使えない字の名でも書き出す紙は1枚, 組めない行が1件在っても残りは通る, 会社の席が開いた箱の紙は1字も触らずに保存の門を通る, 飛ばしている間に直した紙は後の取り込みで消えない, 終わりが区切りの手番も名の使えない終わった受付も止まらない, 節が崩れて会社の欄が空になる保存は断る, 会社の席が本文をふつうの文で書いた箱も紙になる, 会社で受領した受付は受付の紙のまま使える, 送った後に違った物だけ紙のままに落ちる)}
+TESTS.update({f.__name__: f for f in (別のPCの紙が正本の箱を古い紙で上書きしない, 長い紙をgitで取り込んだPCは止めない, 紙に残したPCは何度でも直せる, 紙のままにしたPCがもう無い時に続けられる, 同じ文をそれぞれ保存して合流しても移し直せる,
+                                      間に別のPCが始めた取り込みは続きと数えない, 移し終えた印を受け取ったら移す頼みを下ろす, 会社の中で書き足した分は紙のままに変わっても残る,
+                                      飛ばしている間の直しは次の保存で会社へ届く, 大小だけ違う名の箱が在っても戻せる, 飛ばす行と同じ名でも普通の行は閉じない,
+                                      変わっていない本文は取り込みで引かない, 控えが1つでも違えば本文を引く, 軽い一覧の無い社では全部を引く, 受け取った直後の保存は1件ずつ引き直さない, 写した直後に紙のままへ変わった箱は保存の門を素通りしない, 引く間に会社が動いても古い文を写さない, 戻す間に会社が動いたら戻さない)})
 
 
 def main(names):
