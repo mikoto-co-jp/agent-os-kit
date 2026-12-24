@@ -12,6 +12,7 @@
 
 テスト用の差し替え: 環境変数 `BL_MCP_STUB=<JSON のファイル>` が在れば、API を撃たずに
 `{"<mcp_id>/<tool>": {"status": 200, "text": "...", "error": false}}` から返す（無い鍵は status 0・誤り）。
+`.py` なら偽の口として撃つ（標準入力に {mcp, tool, arguments}・標準出力に {status, text, error}）＝書いた物を読み戻す試験に使う。
 """
 from __future__ import annotations
 
@@ -167,6 +168,13 @@ def call(mcp: str, tool: str, args: dict | None = None, timeout: int = 60) -> tu
     """(HTTP の status, 応答の本文, 口が誤りを返したか) を返す。本文は MCP の content の text を繋いだ物（JSON なら JSON の文字列）。
     誤り＝HTTP が 200 でない・MCP の isError・`success: false`。"""
     stub = os.environ.get("BL_MCP_STUB")
+    if stub and stub.endswith(".py"):
+        p = subprocess.run([sys.executable, stub], input=json.dumps({"mcp": mcp, "tool": tool, "arguments": args or {}}),
+                           capture_output=True, text=True, encoding="utf-8")
+        if p.returncode:
+            raise McpError(f"偽の口が落ちた: {p.stderr[-300:]}")
+        got = json.loads(p.stdout)
+        return got["status"], got["text"], got["error"]
     if stub:
         with open(stub, encoding="utf-8") as f:
             got = json.load(f).get(f"{mcp}/{tool}")
@@ -175,7 +183,7 @@ def call(mcp: str, tool: str, args: dict | None = None, timeout: int = 60) -> tu
         return got.get("status", 200), got.get("text", ""), bool(got.get("error", got.get("status", 200) != 200))
     body = json.dumps({"tool_name": tool, "arguments": args or {}}, ensure_ascii=False)
     try:
-        p = subprocess.run([node_bin(), "--input-type=module", "-e", _NODE], input=body, capture_output=True, text=True,
+        p = subprocess.run([node_bin(), "--input-type=module", "-e", _NODE], input=body, capture_output=True, text=True, encoding="utf-8",
                            timeout=timeout + 15, env=node_env(BL_MCP_API=API.format(mcp=mcp),
                                                                   BL_MCP_TIMEOUT_MS=str(timeout * 1000)))
     except (OSError, subprocess.TimeoutExpired) as e:

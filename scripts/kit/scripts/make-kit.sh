@@ -33,8 +33,8 @@ GATE="$ROOT/scripts/check-distributable.sh"
 
 # ============================== 配る物（固定リスト。`scripts/*` を舐めない）==============================
 # 当社固有の生成器（course/・register/・経理/・mirror_*.py・build_distribution_ledgers.py ほか）は入れない。足すならここに 1 行
-KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_kiroku_kit.py test_kiroku_reply_place.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
-KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh"
+KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py honjin_boxes.py box_store.py test_honjin_boxes.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_kiroku_kit.py test_kiroku_reply_place.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
+KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh pre-commit-box-table.sh"
 # 資産の引き上げ席が呼ぶ道具（下の 2 行で合わせて 11 本＝kit-ingest 10 ＋ sms 1。無いとその席は配っても最初の門で止まる）
 KIT_INGEST="verify_complete.py verify_pages.py fetch_one.py transcribe_loop.py drive_put.py build_ledger.py manifest_add.py inventory_youtube.py verify_cards.py gate.py"
 KIT_SMS="read_code.sh"
@@ -160,6 +160,8 @@ if [ -d "$L" ]; then
     sh "$h" || { echo "❌ 会員の門で落ちた: scripts/local/git-hooks/$(basename "$h")" >&2; FAIL=1; }
   done
 fi
+# 箱と受付の正本を会社の表へ移した本陣だけ: 上の門が全部通ってから表へ書く（1 本でも落ちたら表へは出さない）。移していなければ何もしない
+[ $FAIL = 0 ] && [ -f "$D/pre-commit-box-table.sh" ] && { sh "$D/pre-commit-box-table.sh" || FAIL=1; }
 exit $FAIL
 SH
   chmod +x "$OUT"/scripts/git-hooks/* "$OUT"/scripts/*.sh "$OUT"/scripts/sms/*.sh; echo "  + scripts/git-hooks/pre-commit（書き下ろし）"
@@ -348,6 +350,8 @@ selftest() {
   echo "🔬 selftest: ✅ 器の中で出どころの門の selftest が緑（墓標へ移った箱の道も引く）"
   ( cd "$kit" && python3 scripts/kiroku.py box --slug 2000-01-01-検体 --title 検体 --state 起案 --owner AOS設置 --absorb なし > /dev/null ) || die "selftest: kiroku.py box が落ちた"
   ( cd "$kit" && python3 scripts/kiroku.py --check 08プロジェクト > /dev/null ) || die "selftest: kiroku.py --check が正しい箱で落ちる"
+  step "4-0 箱と受付を会社の表へ移す道具と保存の門（偽の口・移さない／落ちる／一巡／2 台／戻す）"
+  python3 "$kit/scripts/test_honjin_boxes.py" > "$t/boxes.log" 2>&1 || { cat "$t/boxes.log"; die "selftest: 箱と受付を会社の表へ移す道具の試し（test_honjin_boxes.py）が落ちた"; }
   step "4-1 routine だけの機体（~/.claude/scheduler/ が無く ~/.claude/routine/ だけ）で生成器 2 本が走る（負制御こみ）"
   # 🔑 ストアの routine で時計を回す会員の機体の形。HOME を一時 dir に向けて、この機体の控えを読まない（⛔ 本物の時計に触れない）
   local kr="$t/kit-r"; cp -R "$kit" "$kr" || die "selftest: 器の写しが作れない"
@@ -545,6 +549,8 @@ selftest() {
     echo "🚨 selftest: 衝突の印が残るのに apply-rules が当てた（門が死んでいる）"; rm -rf "$t"; exit 3
   fi
   grep -q '会員が直した見出し' "$hj/.claude/rules/規矩.md" || die "selftest: 衝突で止まったはずなのに会員の紙が書き換わった"
+  # 更新の最後は会社の道具を使えるかを見る＝試しは本物の口を撃たない
+  echo '{}' > "$t/口なし.json"; export BL_MCP_STUB="$t/口なし.json"
   # refresh（箱 n=7000）: 器が新しくなったら取ってきて置き直す口。本陣に無い道具（古い器で建った本陣の形）が入り、器の写しも新しい版になる
   local gd=scripts/gate_demoto.py
   mv "$os1/$gd" "$t/gd-会員" && mv "$os1/scripts/kit/$gd" "$t/gd-写し" || die "selftest: 検体の道具を退けられない"

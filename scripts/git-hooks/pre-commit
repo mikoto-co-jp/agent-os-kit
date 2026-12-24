@@ -13,4 +13,6 @@ if [ -d "$L" ]; then
     sh "$h" || { echo "❌ 会員の門で落ちた: scripts/local/git-hooks/$(basename "$h")" >&2; FAIL=1; }
   done
 fi
+# 箱と受付の正本を会社の表へ移した本陣だけ: 上の門が全部通ってから表へ書く（1 本でも落ちたら表へは出さない）。移していなければ何もしない
+[ $FAIL = 0 ] && [ -f "$D/pre-commit-box-table.sh" ] && { sh "$D/pre-commit-box-table.sh" || FAIL=1; }
 exit $FAIL

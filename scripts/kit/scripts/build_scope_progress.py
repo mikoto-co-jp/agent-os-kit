@@ -1254,6 +1254,18 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         f.write("\n".join(L))
     print(f"wrote {args.out}: {summary}", file=sys.stderr)
+    box_notice()
+
+
+def box_notice():
+    """人がまだ見ていない箱と受付の案内が在れば、人と話している席にだけ出す（朝廷の頭で必ず撃つ道具＝人の目に触れる所）。落ちても全体像は出来ている"""
+    try:
+        import honjin_boxes
+        top = honjin_boxes.git_text(HONJIN, "rev-parse", "--show-toplevel", check=False)
+        if top:
+            honjin_boxes.notice(top, sys.stderr)
+    except Exception:                                     # noqa: BLE001
+        pass
 
 
 if __name__ == "__main__":

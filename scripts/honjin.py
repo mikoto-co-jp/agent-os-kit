@@ -33,6 +33,9 @@ usage:
                                                   成功時は取得した写しだけを消す。差分は根の中の OS の 11一時ファイル/器の更新-<日時>-<印>/ に残す。
                                                   旧版からの初回だけは作業木に写しと差分が残る。畳む前に差分を退避する。
   python3 honjin.py kaiden <本陣>                  皆伝の機体にだけ: 席ごとの作業場所の道具（器の写しの scripts/皆伝/honjin_wt.py）を中の OS の scripts/ に置く
+  python3 honjin.py boxes-check|boxes-told|boxes-move|boxes-stay|pull-boxes|boxes-receive|boxes-back|boxes-erase <本陣>
+                                                  箱と受付の本文を会社の表へ移す 予行（件数だけ）／人が「移してよい」と答えた記録／移す／移さない／表の最新を紙へ写す／新しい PC で受け取る（棚が 2 つ以上なら最後に棚の名）／1 手で紙へ戻す／戻した後に会社の中の分を消す（人と話している席だけ。中身は honjin_boxes.py）。
+                                                  更新（refresh・update --apply-tools）の最後にも同じ道具が、会員の選びと既定（BOXES_MOVE_DEFAULT）を見て案内か移しをする
   python3 honjin.py selftest                       一時 dir で lift・move・rollback・ledger・update を撃つ（負制御こみ）。exit 0＝合格
 
 ⛔ 一括で消さない（rm -r を撃たない）。動かすのは mv だけ・戻すのも mv。⛔ git add -A を撃たない＝保存は道を全部ファイルで渡す。
@@ -75,7 +78,7 @@ def say(m):
 
 def git(d, *a, check=True, inp=None):
     p = subprocess.run(["git", "-C", d, "-c", "core.quotepath=false", *a], capture_output=True,
-                       input=inp, text=inp is None or isinstance(inp, str))
+                       input=inp, encoding="utf-8" if inp is None or isinstance(inp, str) else None)
     if check and p.returncode != 0:
         raise Stop(f"git {' '.join(a[:3])} が落ちた（rc={p.returncode}）: {(p.stderr or '').strip()[:400]}")
     return p
@@ -95,7 +98,7 @@ def busy_in(d):
     if not shutil.which("lsof"):
         say("⚠️ lsof が無い: その棚の下で起きている程を測れない（席が自分で閉じたことを確かめる）")
         return []
-    p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn"], capture_output=True, text=True)
+    p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn"], capture_output=True, encoding="utf-8")
     rd = os.path.realpath(d)
     me = os.path.realpath(os.getcwd())
     out = []
@@ -650,7 +653,7 @@ def update(hj, kit, out=None):
                     fm, fb, fn = (os.path.join(t, x) for x in ("m", "b", "n"))
                     open(fm, "w", encoding="utf-8").write(mine_t); open(fb, "w", encoding="utf-8").write(base_t); open(fn, "w", encoding="utf-8").write(new_t)
                     p = subprocess.run(["git", "merge-file", "-p", "-L", "会員の今", "-L", "棚が建った時の器", "-L", "新しい器", fm, fb, fn],
-                                       capture_output=True, text=True)
+                                       capture_output=True, encoding="utf-8")
                     res, n = p.stdout, max(p.returncode, 0)
                 how = f"混ぜた（衝突 {n}）" if n else "混ぜた（衝突 0）"
             if res == mine_t:
@@ -699,6 +702,8 @@ def apply_tools(hj, kit, out=None):
                   open(os.path.join(out, "入れ替えの控え.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     say(f"✅ apply-tools: {len(changed)} 本を入れ替えた・会員が直した道具 {len(kept) - len(nobase) - len(alias)} 本と器の写しが無い道具 {len(nobase)} 本と別名 {len(alias)} 本は替えなかった"
         f"（会員の道具には触っていない）。保存は道を全部書いて中の OS へ")
+    if not os.environ.get(IN_REFRESH) and os.path.isfile(os.path.join(osdir, "scripts", "honjin_boxes.py")):
+        boxes(osdir, "after-refresh", hj)                 # 更新の手順は refresh を通らずここへ来ることが多い＝案内はここでも出す
     return 0
 
 
@@ -726,6 +731,9 @@ def apply_rules(hj, out):
 
 
 # ---------------------------------------------------------------- refresh（新しい器を取ってきて置き直す）
+
+
+IN_REFRESH = "HONJIN_IN_REFRESH"                          # refresh の中の --apply-tools は、箱の案内を refresh の最後の 1 回に任せる
 
 
 def refresh_output(osdir):
@@ -764,6 +772,7 @@ def refresh(hj, src=None):
     try:
         mark = os.lstat(tmp)
         result = refresh_from(hj, osdir, src, os.path.join(tmp, "kit"))
+        boxes(osdir, "after-refresh", hj)                 # 移せなくても器の更新は済んでいる＝返りは見ない（理由は道具が 1 行で言う）
         if not os.path.samestat(mark, os.lstat(tmp)):
             raise Stop("取得の置き場が替わったので消さない")
         shutil.rmtree(tmp)
@@ -777,7 +786,7 @@ def refresh_from(hj, osdir, src, dst):
     if os.path.isdir(src) and not is_repo(src):
         shutil.copytree(src, dst, symlinks=True)              # make-kit.sh で切り出した dir（git でない）
     else:
-        p = subprocess.run(["git", "clone", "-q", "--depth", "1", src, dst], capture_output=True, text=True)
+        p = subprocess.run(["git", "clone", "-q", "--depth", "1", src, dst], capture_output=True, encoding="utf-8")
         if p.returncode != 0:
             raise Stop(f"器を取れない（{src}）: {(p.stderr or '').strip()[:300]}。網か取得元を確かめて撃ち直す（何も変えていない）")
     new_hj = os.path.join(dst, "scripts", "honjin.py")
@@ -788,13 +797,13 @@ def refresh_from(hj, osdir, src, dst):
     out = refresh_output(osdir)
     say(f"差分: {out}/差分.md")
     cmd = [sys.executable, new_hj, "update", hj, dst, "--output", out]
-    up = subprocess.run(cmd, capture_output=True, text=True)
+    up = subprocess.run(cmd, capture_output=True, encoding="utf-8")
     say(up.stdout.rstrip())
     if up.returncode != 0:
         say(up.stderr.rstrip()); raise Stop(f"update が落ちた（rc={up.returncode}）。何も変えていない")
     if "== 判定: 更新なし" in up.stdout:
         say("✅ refresh: 器は最新（道具も紙も中身の違い 0）。何も変えていない"); return 0
-    ap = subprocess.run(cmd + ["--apply-tools"], capture_output=True, text=True)
+    ap = subprocess.run(cmd + ["--apply-tools"], capture_output=True, encoding="utf-8", env={**os.environ, IN_REFRESH: "1"})
     say(ap.stdout.rstrip())
     if ap.returncode != 0:
         say(ap.stderr.rstrip()); raise Stop(f"--apply-tools が落ちた（rc={ap.returncode}）")
@@ -804,6 +813,14 @@ def refresh_from(hj, osdir, src, dst):
         f"   ⚠️ この差分の置き場を消さない: 道具を替えた後は器の写し（3 方向の元）も新しい版＝update を撃ち直しても紙の差分は出ない\n"
         f"   道具の保存は中の OS で道を全部書く（git -C {shlex.quote(osdir)} status --short -- scripts で替わった道を見る）")
     return 0
+
+
+def boxes(osdir, cmd, hj, *more):
+    """箱と受付の本文を会社の表と揃える道具を撃つ（更新の直後は、置き直した新しい方を使う）"""
+    tool = os.path.join(osdir, "scripts", "honjin_boxes.py")
+    if not os.path.isfile(tool):
+        say("⚠️ scripts/honjin_boxes.py が無い（器が古い＝先に refresh）"); return 1
+    return subprocess.run([sys.executable, tool, cmd, hj, *more]).returncode
 
 
 # ---------------------------------------------------------------- kaiden（席ごとの作業場所）
@@ -829,6 +846,9 @@ def selftest():
     t = tempfile.mkdtemp(prefix="honjin-selftest-")
     env_pj = os.path.join(t, "projects.json")
     os.environ["HONJIN_PROJECTS_JSON"] = env_pj
+    os.environ["BL_MCP_STUB"] = os.path.join(t, "口なし.json")            # 更新の最後は会社の道具を使えるかを見る＝試しは本物の口を撃たない
+    with open(os.environ["BL_MCP_STUB"], "w") as f:
+        f.write("{}")
     # 検体のリポの保存に要る名前は selftest の中でだけ与える（機体全体の git の名前の設定が無い機体でも通る・在る機体の設定は変えない）
     for k, v in (("GIT_AUTHOR_NAME", "k"), ("GIT_COMMITTER_NAME", "k"), ("GIT_AUTHOR_EMAIL", "k@example.invalid"), ("GIT_COMMITTER_EMAIL", "k@example.invalid")):
         os.environ.setdefault(k, v)
@@ -864,7 +884,7 @@ def selftest():
         old = os.path.join(t, "b", "検体OS"); shelf(old)
         git(old, "init", "-q"); git(old, "config", "user.email", "k@example.invalid"); git(old, "config", "user.name", "k")
         git(old, "config", "core.hooksPath", "scripts/git-hooks")
-        tr = [p for p in subprocess.run(["find", ".", "-type", "f"], cwd=old, capture_output=True, text=True).stdout.split() if "/.git/" not in p]
+        tr = [p for p in subprocess.run(["find", ".", "-type", "f"], cwd=old, capture_output=True, encoding="utf-8").stdout.split() if "/.git/" not in p]
         git(old, "add", "--", *tr); git(old, "commit", "-q", "-m", "検体")
         open(os.path.join(old, "01商品資産", "未保存.md"), "w").write("u\n")      # 前から保存していない物＝保存に混ぜない
         pre = git(old, "rev-parse", "HEAD").stdout.strip()
@@ -906,7 +926,7 @@ def selftest():
                 os.makedirs(os.path.dirname(os.path.join(d, f)), exist_ok=True)
                 open(os.path.join(d, f), "w", encoding="utf-8").write(txt)
             git(d, "init", "-q"); git(d, "config", "user.email", "k@example.invalid"); git(d, "config", "user.name", "k")
-            fs = [p for p in subprocess.run(["find", ".", "-type", "f"], cwd=d, capture_output=True, text=True).stdout.split() if "/.git/" not in p]
+            fs = [p for p in subprocess.run(["find", ".", "-type", "f"], cwd=d, capture_output=True, encoding="utf-8").stdout.split() if "/.git/" not in p]
             git(d, "add", "--", *fs); git(d, "commit", "-q", "-m", "検体")
         old3 = os.path.join(t, "c", "検体OS"); repo_shelf(old3)
         abs_hp = os.path.join(os.path.realpath(old3), "scripts", "git-hooks")
@@ -1089,6 +1109,10 @@ def selftest():
 
 
 def main(a):
+    for f in (sys.stdout, sys.stderr):                    # Windows の既定の符号では日本語と絵文字が出せず、更新が途中で落ちる
+        if hasattr(f, "reconfigure"):
+            f.reconfigure(encoding="utf-8", errors="replace")
+    os.environ.setdefault("PYTHONUTF8", "1")              # ここから撃つ道具も同じ
     try:
         if a[:1] == ["lift"] and len(a) == 2:
             lift(a[1]); return 0
@@ -1119,6 +1143,9 @@ def main(a):
             return refresh(a[1], a[2] if len(a) == 3 else None)
         if a[:1] == ["kaiden"] and len(a) == 2:
             return kaiden(a[1])
+        if a[:1] in (["boxes-receive"], ["boxes-erase"]) and len(a) == 3 or len(a) == 2 and a[0] in ("boxes-check", "boxes-told", "boxes-move", "boxes-stay", "pull-boxes", "boxes-receive", "boxes-back", "boxes-erase"):
+            hj = os.path.realpath(a[1])
+            return boxes(inner_of(hj), a[0], hj, *a[2:])
         if a == ["selftest"]:
             return selftest()
         print(__doc__.split("\n\n")[2], file=sys.stderr); return 2
