@@ -7,9 +7,10 @@
    ask／lever／until は退役。裁定表・主君の手・待ち受けの 3 節はどれも 手番 の『誰が』1 本から仕分ける＝誰のボールかを 2 か所で持たない）
   1. プロジェクト     08プロジェクト/*/status.md を state 別（起案／実行中／完了）の表＝箱｜owner｜手番（誰が）｜next｜updated。
                       status.md の無い箱・語彙外の state は赤。09アーカイブ/案件/ のフォルダは state で 閉じた箱（数）／凍結（末尾に一覧）／墓標が読めない（赤）に分ける
-  2. 裁定表           00朝廷/*.md の全数（手番 の『誰が』＝主君 の紙。孔明 の紙は「孔明が裁く（うけつけ）」に別に出す・手番なしは差し戻し）
+  2. 裁定表           00朝廷/*.md の全数（手番 の『誰が』＝主君 の紙。孔明 の紙は「孔明が裁く（うけつけ）」に、
+                      席・CTO・他の箱・先方 の紙は「ほかの人の番」に別に出す・手番なしは差し戻し）
                       ＋ 手番 の『誰が』＝主君 の箱のうち、本文 `## 決裁待ちの材料` に 選択肢 が在る物（問い｜選択肢｜推奨｜決めないと）。
-                      束ねない。推奨なしは差し戻し
+                      束ねない。推奨なしは差し戻し（主君・孔明 の紙だけ）
                       ＋ 定点の窓口（DESKS の status.md）の ask も同じ書式で載せる（08プロジェクト/ の外に居る終わりの無い箱・まだ旧書式）
   3. 主君の手         手番 の『誰が』＝主君 の箱のうち、材料に 選択肢 が無い物（体を動かす頼み）＝箱｜何を｜🔬 実測
   4. 待ち受け         手番 の『誰が』が 主君 以外の箱＝箱｜誰が｜何を｜期待日（何を の `期待日 YYYY-MM-DD`。今日を過ぎていれば 🔴）
@@ -309,9 +310,12 @@ def split3(v):
 
 # ---------- 2. 裁定表 ----------
 
-def read_council(projects):
+def read_council(projects, others=None):
     """00朝廷/*.md（正） ＋ 手番=主君 の箱の材料 ＋ 窓口の ask。推奨なしは表に入れず差し戻し。
-    00朝廷 の紙は 手番 の『誰が』で分ける: 主君＝裁定表／孔明＝うけつけ（孔明が受けるか断るかを裁く）／手番なし＝差し戻し"""
+    00朝廷 の紙は 手番 の『誰が』で分ける: 主君＝裁定表／孔明＝うけつけ（孔明が受けるか断るかを裁く）／
+    語彙のほかの語（席・CTO・他の箱・先方）＝ほかの人の番（推奨は求めない）／手番なし＝差し戻し。
+    返りの 3 つ組は (裁定表, うけつけ, 差し戻し)。ほかの人の番は、渡された一覧 others に足す"""
+    others = [] if others is None else others
     items, sent_back, koumei = [], [], []
 
     for p in sorted(glob.glob(os.path.join(APPROVE, "*.md"))):
@@ -327,6 +331,10 @@ def read_council(projects):
             for k in ("問い", "選択肢", "推奨", "決めないと"):   # frontmatter に在る鍵が勝つ（本文は空の鍵だけ埋める）
                 if not fm.get(k) and mt.get(k):
                     fm[k] = mt[k]
+        dare = kiroku.dare_of(fm.get("手番", ""))
+        if dare and dare not in ("主君", "孔明"):   # 裁く紙ではない＝推奨と選択肢を求めない
+            others.append({"dare": dare, "paper": base, "what": kiroku.teban_parts(fm.get("手番", ""))[1] or fm.get("問い", "")})
+            continue
         rec, opts = fm.get("推奨", ""), fm.get("選択肢", "")
         if not rec:
             sent_back.append((seat, base, "推奨なし"))
@@ -339,13 +347,12 @@ def read_council(projects):
                "due": fm.get("期限", ""), "cost": fm.get("決めないと", ""),
                "age": age, "note": "",
                "key": (fm.get("案件", "") or fm.get("プロジェクト", "") or seat)}
-        dare = kiroku.dare_of(fm.get("手番", ""))
         if dare == "主君":
             items.append(row)
         elif dare == "孔明":
             koumei.append(row)
         else:
-            sent_back.append((seat, base, "手番なし（主君か孔明か）" if not dare else f"手番 の誰が が {dare}（00朝廷 は 主君 か 孔明）"))
+            sent_back.append((seat, base, "手番なし（誰の番か）"))
 
     # 手番=主君 の箱の材料（選択肢が在る物＝裁定。無い物は主君の手の節）
     for r in projects:
@@ -1014,7 +1021,8 @@ def build(args):
     """→ (lines, stderr 用の数字)"""
     projects, no_status = read_projects()
     closed_boxes, frozen, unreadable = read_graves()
-    items, koumei, sent_back = read_council(projects)
+    others = []   # 00朝廷 の紙のうち、主君・孔明 が裁かない物
+    items, koumei, sent_back = read_council(projects, others=others)
     levers = read_levers(projects)
     untils = read_untils(projects)
     resumes = read_resumes()
@@ -1047,7 +1055,7 @@ def build(args):
          + f"・語彙外 {n['語彙外']}・状態なし {n['状態なし']}）／凍結 {len(frozen)}"
          f"／閉じた箱 {len(closed_boxes)}（" + "・".join(f"{s} {sum(1 for r in closed_boxes if r['state'] == s)}" for s in CLOSED_STATES)
          + f"）／墓標が読めない {len(unreadable)}"
-         f"／裁定待ち {len(items)} 件（最長 {longest} 日・差し戻し {len(sent_back)}）"
+         f"／裁定待ち {len(items)} 件（最長 {longest} 日・差し戻し {len(sent_back)}・ほかの人の番 {len(others)}）"
          f"／主君の手 {len(levers)}／待ち受け {len(untils)}（🔴 {late}）／再開の合図 {len(resumes)}"
          f"／便 {len(routine)} 本（fail {fail}・窓の最後が失敗 {runfail}・実行未記録 {norun}＝席が起きた scheduler の便で窓に無い物"
          f"・席が立たない便 check だけ {chk_only}・未発火 {nofire}）"
@@ -1093,6 +1101,9 @@ def build(args):
     L += ["", f"### 孔明が裁く（00朝廷/ のうけつけ・手番＝孔明）（{len(koumei)}）", ""]
     L += table("| 席 | 問い | 推奨 |",
                [f"| {cell(r['seat'], 20)} | {cell(r['q'], 70)} | {cell(r['rec'], 40) or '—'} |" for r in koumei])
+    L += ["", f"### ほかの人の番（00朝廷/ の紙・手番＝席・CTO・他の箱・先方・主君の答えは要らない）（{len(others)}）", ""]
+    L += table("| 誰の番 | 紙 | 何を |",
+               [f"| {r['dare']} | {cell(r['paper'], 50)} | {cell(r['what'], 70) or '—'} |" for r in others])
 
     L += ["", "## 3. 主君の手（手番＝主君 の箱のうち、体を動かす頼み）", ""]
     L += table("| 箱 | 何を | 🔬 実測 |",
@@ -1153,7 +1164,7 @@ def build(args):
     L.append("")
     summary = (f"箱 {len(projects)}（状態なし {n['状態なし']}・語彙外 {n['語彙外']}・凍結 {len(frozen)}"
                f"・閉じた箱 {len(closed_boxes)}・墓標が読めない {len(unreadable)}）"
-               f" / 裁定 {len(items)} / 差し戻し {len(sent_back)} / 主君の手 {len(levers)} / 待ち受け {len(untils)}（🔴 {late}）"
+               f" / 裁定 {len(items)} / 差し戻し {len(sent_back)} / ほかの人の番 {len(others)} / 主君の手 {len(levers)} / 待ち受け {len(untils)}（🔴 {late}）"
                f" / 便 {len(routine)}（fail {fail}・窓の失敗 {runfail}・実行未記録 {norun}・check だけ {chk_only}・未発火 {nofire}・src {sched_src}）"
                f" / 席 {seat_total}（稼働 {seat_run}・スキル {skills}）"
                f" / 完了 {len(done)}")

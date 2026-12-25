@@ -33,7 +33,7 @@ GATE="$ROOT/scripts/check-distributable.sh"
 
 # ============================== 配る物（固定リスト。`scripts/*` を舐めない）==============================
 # 当社固有の生成器（course/・register/・経理/・mirror_*.py・build_distribution_ledgers.py ほか）は入れない。足すならここに 1 行
-KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py honjin_boxes.py box_store.py test_honjin_boxes.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_kiroku_kit.py test_kiroku_reply_place.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
+KIT_TOOLS="kiroku.py build_scope_progress.py build_agent_aliases.py check-distributable.sh make-kit.sh honjin.py honjin_boxes.py box_store.py test_honjin_boxes.py test_build_scope_progress_kigen.py test_build_scope_progress_bin.py test_build_scope_progress_runname.py test_build_scope_progress_resume.py test_build_scope_progress_local.py test_build_scope_progress_council.py test_kiroku_kit.py test_kiroku_reply_place.py test_hazushita_okiba.py gate_demoto.py mcplib.py _mcp.py"
 KIT_HOOKS="pre-commit-secret.sh pre-commit-pii.sh pre-commit-deadpath.sh pre-commit-box.sh pre-commit-box-table.sh"
 # 資産の引き上げ席が呼ぶ道具（下の 2 行で合わせて 11 本＝kit-ingest 10 ＋ sms 1。無いとその席は配っても最初の門で止まる）
 KIT_INGEST="verify_complete.py verify_pages.py fetch_one.py transcribe_loop.py drive_put.py build_ledger.py manifest_add.py inventory_youtube.py verify_cards.py gate.py"
@@ -336,6 +336,8 @@ selftest() {
   echo "🔬 selftest: ✅ 再開の合図はフォルダと 1 枚物の墓標の resume を読み、空の物・墓標でない物は出さない"
   # 🔌 会員の差し込み口（scripts/local/build_scope_progress_local.py）: 無ければ何も替えない・表の 4 つだけ差し替える・壊れた物は落ちる（箱 n=6875）・runs_dirs で窓を 1 か所にでき、置き場の外を指せば落ちる（箱 n=6886）
   python3 "$kit/scripts/test_build_scope_progress_local.py" > "$t/local.log" 2>&1 || { cat "$t/local.log"; die "selftest: 会員の差し込み口の試し（test_build_scope_progress_local.py）が赤"; }
+  # ⚖️ 裁定表の節: 席・CTO・他の箱・先方 の紙は差し戻しに数えず「ほかの人の番」に出す（箱 n=7629）
+  python3 "$kit/scripts/test_build_scope_progress_council.py" > "$t/council.log" 2>&1 || { cat "$t/council.log"; die "selftest: 差し戻しとほかの人の番の試し（test_build_scope_progress_council.py）が赤"; }
   echo "🔬 selftest: ✅ 全体像の生成器は scripts/local の読み方を表の 4 つだけ差し替え（runs_dirs で便の実行の窓を絞れ、置き場の外は落ちる）、壊れた物・表に無い関数で落ちる（無ければ今のまま）"
   # ⏰ 便の台帳の道具: 8 段（H＝cron のずれを --drift が出し、--fix-cron が cron の欄だけ直す・ずれ 0 と欄に改行の在る台帳は書かない・箱 n=6877）
   python3 "$kit/scripts/build_agent_aliases.py" --selftest > "$t/aliases.log" 2>&1 || { cat "$t/aliases.log"; die "selftest: 便の台帳の道具の試し（build_agent_aliases.py --selftest）が赤"; }
